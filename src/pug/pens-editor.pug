@@ -1,0 +1,138 @@
+doctype html
+html(lang="en")
+	head
+		meta(charset="utf-8")
+		meta(name="viewport" content="width=device-width, initial-scale=1")
+		title= title + " — Pens"
+		link(rel="stylesheet" href="/vendor/codemirror/lib/codemirror.css")
+		link(rel="stylesheet" href="/vendor/codemirror/theme/material-darker.css")
+		link(rel="stylesheet" href="/vendor/codemirror/addon/hint/show-hint.css")
+		link(rel="stylesheet" href="/css/editor.css")
+	body
+		#pen-app
+			header.pen-bar
+				span.pen-breadcrumbs
+					a.pen-home(href="/") PG
+					a.pen-brand(href="/pens") /PENS
+				h1#pen-title
+				span#pen-status
+				nav.pen-actions
+					a#btn-display(target="_blank" rel="noopener") Display
+					button#btn-run(type="button") Run
+					button#btn-save.primary(type="button" hidden=!privileged) Save
+					button#btn-fork(type="button" hidden=!privileged) Fork
+					button#btn-settings(type="button") ⚙
+					a#btn-signin(href="/pens/login?next=/pens/" + slug hidden=privileged) Sign in
+			#disk-banner.disk-banner(hidden)
+				span This pen changed on disk.
+				button#disk-reload(type="button") Reload
+				button#disk-dismiss(type="button") Keep editing
+			#style-error.error-banner(hidden)
+			.pen-workspace
+				.pen-preview
+					iframe#pen-frame(title="Pen preview" sandbox="allow-scripts allow-forms allow-popups allow-modals allow-pointer-lock" allow="fullscreen" referrerpolicy="no-referrer")
+				.splitter.splitter-v(role="separator" aria-orientation="vertical" aria-label="Resize preview" tabindex="0")
+				.pen-editors
+					section.pane(data-pane="markup")
+						header.pane-bar(title="Double-click to expand")
+							select.lang(aria-label="Markup language")
+							button.undo(type="button" title="Undo") Undo
+							button.redo(type="button" title="Redo") Redo
+							button.prettify(type="button") Prettify
+						.cm-host
+					.splitter.splitter-h(role="separator" aria-orientation="horizontal" aria-label="Resize markup editor" tabindex="0")
+					section.pane(data-pane="style")
+						header.pane-bar(title="Double-click to expand")
+							select.lang(aria-label="Style language")
+							button.undo(type="button" title="Undo") Undo
+							button.redo(type="button" title="Redo") Redo
+							button.prettify(type="button") Prettify
+						.cm-host
+					.splitter.splitter-h(role="separator" aria-orientation="horizontal" aria-label="Resize style editor" tabindex="0")
+					section.pane(data-pane="script")
+						header.pane-bar(title="Double-click to expand")
+							select.lang(aria-label="Script language")
+							button.undo(type="button" title="Undo") Undo
+							button.redo(type="button" title="Redo") Redo
+							button.prettify(type="button") Prettify
+						.cm-host
+			#settings.modal(hidden)
+				.dialog(role="dialog" aria-modal="true" aria-labelledby="settings-title")
+					.dialog-head
+						h2#settings-title Settings
+						button#settings-close(type="button") Close
+					p#settings-note
+					section
+						h3 Pen
+						label(for="pen-name") Name
+						input#pen-name(type="text" maxlength="120")
+						p
+							| Created
+							span#pen-created
+						.row
+							img#thumb-preview.thumb(alt="Pen thumbnail")
+							.stack
+								label Custom thumbnail
+								input#thumb-file(type="file" accept="image/png,image/jpeg,image/gif,image/webp" disabled=!privileged)
+								button#thumb-clear(type="button" hidden=!privileged) Use generated thumbnail
+						h3 Previous saves
+						#version-list.stack
+					section
+						h3 Files for this pen
+						p.hint Reference a saved file by its filename. Session files use the copied URL and disappear after a couple of hours.
+						.row
+							input#asset-file(type="file" multiple accept="image/*,audio/*,video/*,font/*,.woff,.woff2,.ttf,.otf,.svg")
+							input#asset-url(type="url" placeholder="https://… image, audio, video, or font")
+							button#asset-add(type="button") Add
+						#asset-list.stack
+						#session-list.stack
+					section
+						h3 Files from other pens
+						#import-list.stack
+					section
+						h3 External files
+						p.hint CSS and JavaScript URLs are included in the page head.
+						.row
+							select#external-type(aria-label="External file type")
+								option(value="css") CSS
+								option(value="js") JavaScript
+							input#external-url.grow(type="url" placeholder="https://…")
+							button#external-add(type="button") Add
+						#external-list.stack
+						h3 Libraries on this server
+						p.hint Checked libraries are included with this pen. Saving a URL copies it onto the server.
+						.row
+							select#library-type(aria-label="Library type")
+								option(value="js") JavaScript
+								option(value="css") CSS
+							input#library-url.grow(type="url" placeholder="https://…")
+							input#library-name(type="text" placeholder="Name" maxlength="120")
+							button#library-save(type="button" hidden=!privileged) Save on server
+						#library-list.checks
+					form(method="post" action="/pens/logout")
+						input(type="hidden" name="next" value="/pens")
+						button#sign-out(type="submit" hidden=!privileged) Sign out
+
+		script#pen-boot(type="application/json") !{boot}
+		script(src="/vendor/codemirror/lib/codemirror.js")
+		script(src="/vendor/codemirror/mode/xml/xml.js")
+		script(src="/vendor/codemirror/mode/javascript/javascript.js")
+		script(src="/vendor/codemirror/mode/css/css.js")
+		script(src="/vendor/codemirror/mode/htmlmixed/htmlmixed.js")
+		script(src="/vendor/codemirror/mode/pug/pug.js")
+		script(src="/vendor/codemirror/mode/sass/sass.js")
+		script(src="/vendor/codemirror/addon/edit/closebrackets.js")
+		script(src="/vendor/codemirror/addon/edit/matchbrackets.js")
+		script(src="/vendor/codemirror/addon/hint/show-hint.js")
+		script(src="/vendor/codemirror/addon/fold/foldcode.js")
+		script(src="/vendor/codemirror/addon/fold/foldgutter.js")
+		script(src="/vendor/codemirror/addon/fold/brace-fold.js")
+		script(src="/vendor/codemirror/addon/fold/xml-fold.js")
+		script(src="/vendor/codemirror/addon/fold/indent-fold.js")
+		script(src="/vendor/codemirror/addon/fold/comment-fold.js")
+		script(src="/vendor/prettier/standalone.js")
+		script(src="/vendor/prettier/parser-babel.js")
+		script(src="/vendor/prettier/parser-html.js")
+		script(src="/vendor/prettier/parser-postcss.js")
+		script(src="/js/pens-complete.js")
+		script(src="/js/pens-editor.js")

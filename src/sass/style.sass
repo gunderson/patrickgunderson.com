@@ -29,13 +29,14 @@ html
 		font-size: 1.2px
 
 body
-	height: 100%
 	background-color: $background-color
 	margin: 0
 	padding: 0
 	font-family: Tajawal
 	position: relative
 	min-height: 100vh
+	display: flex
+	flex-direction: column
 	color: $primary-color
 	font-size: 20rem
 	letter-spacing: -1rem
@@ -376,8 +377,9 @@ a:visited
 	color: $primary-color
 	background-color: $gunderson-gray
 	position: relative
-	bottom: 0
 	width: 100%
+	margin-top: auto
+	flex-shrink: 0
 	padding: 20rem
 	box-sizing: border-box
 	.container
@@ -435,6 +437,7 @@ a:visited
 				display: inline-block
 				margin: 10rem
 		&.work
+			width: 100%
 			ul
 				position: relative
 				display: flex
@@ -522,6 +525,13 @@ a:visited
 
 			&.cover a
 				background-size: cover
+
+a.icon-x svg
+	width: 0.92em
+	height: 0.92em
+	display: inline-block
+	vertical-align: -0.1em
+	fill: currentColor
 
 ul.socials
 	position: relative

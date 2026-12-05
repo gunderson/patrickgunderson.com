@@ -1,0 +1,28 @@
+doctype html
+html(lang="en")
+	head
+		include _head
+		link(rel="stylesheet", href="/css/pens-gallery.css")
+	body.home-page
+		include _header
+		section.work
+			h1 Pens
+			if pens.length === 0
+				p.pen-empty No pens yet.
+			else
+				ul.list.cover
+					each pen in pens
+						li.pen-card
+							a.fill(href="/pens/" + pen.slug style="background-color:#111;background-image:url('/pens/" + pen.slug + "/thumb?v=" + pen.thumbAt + "')")
+								h4= pen.title
+							a.pen-display-link(href="/pens/" + pen.slug + "/display") Display
+			.pen-tools
+				if privileged
+					form(method="post" action="/pens")
+						input(type="text" name="title" placeholder="New pen name" maxlength="120" aria-label="New pen name")
+						button(type="submit") New pen
+					form(method="post" action="/pens/logout")
+						button(type="submit") Sign out
+				else
+					a.quiet(href="/pens/login") Sign in
+		include _footer

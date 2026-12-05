@@ -37,6 +37,8 @@ app.use('/videos', express.static(__dirname + '/../assets/videos'));
 app.use('/fonts', express.static(__dirname + '/../assets/fonts'));
 app.use('/sounds', express.static(__dirname + '/../assets/sounds'));
 app.use('/css', express.static(__dirname + '/../../built/css'));
+app.use('/vendor/codemirror', express.static(PATH.join(__dirname, '../../node_modules/codemirror')));
+app.use('/vendor/prettier', express.static(PATH.join(__dirname, '../../node_modules/prettier')));
 
 app.set('view engine', 'pug');
 app.set('views', __dirname + '/../pug');
@@ -70,7 +72,16 @@ app.get("/sitemap", (req, res) => {
 		`${host}/list/music`, 
 		`${host}/list/client-work`,
 		`${host}/list/generative`,
+		`${host}/pens`,
 	);
+	try {
+		require('./pens/store').list().forEach((pen) => {
+			urls.push(`${host}/pens/${pen.slug}`);
+			urls.push(`${host}/pens/${pen.slug}/display`);
+		});
+	} catch (error) {
+		console.error('Could not list pens for the sitemap');
+	}
 	res.type('txt')
 	res.send(urls.join("\n"));
 })
@@ -108,6 +119,8 @@ app.get('/data/:slug', (req, res) => {
 	let data = _.find(siteData.projects, {slug: req.params.slug});
 	res.send(data);
 });
+
+require('./pens/routes').mount(app);
 
 app.get('/:section', (req, res) => {
 	res.render(req.params.section);

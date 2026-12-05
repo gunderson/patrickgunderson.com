@@ -1,0 +1,10 @@
+doctype html
+html(lang="en")
+	head
+		meta(charset="utf-8")
+		meta(name="viewport" content="width=device-width, initial-scale=1")
+		title= title
+		script(src="/pens/static/pen-compile.js")
+	body
+		script#pen-source(type="application/json") !{boot}
+		script(src="/js/pens-display.js")
