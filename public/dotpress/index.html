@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Build a portrait from layers of ink dots, replay its evolution and export SVG artwork or G-code for a plotter.">
+  <link rel="canonical" href="https://patrickgunderson.com/dotpress/">
+  <link rel="icon" href="/images/favicon.png">
+  <title>Dotpress · Genetic Portrait</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <aside id="sidebar" aria-label="Print controls">
+    <header class="brand">
+      <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true">
+        <g fill="currentColor">
+          <circle cx="5" cy="5" r="4.7"/><circle cx="16" cy="5" r="4.3"/><circle cx="27" cy="5" r="3.6"/>
+          <circle cx="5" cy="16" r="4.3"/><circle cx="16" cy="16" r="3.6"/><circle cx="27" cy="16" r="2.6"/>
+          <circle cx="5" cy="27" r="3.6"/><circle cx="16" cy="27" r="2.6"/><circle cx="27" cy="27" r="1.5"/>
+        </g>
+      </svg>
+      <h1>Dotpress</h1>
+      <button class="small" id="defaults" title="Restore settings or start fresh" aria-haspopup="dialog" disabled>Reset to defaults</button>
+      <button id="closeMenu" class="icon mobile" aria-label="Close controls" data-icon="x"></button>
+    </header>
+    <div class="actions">
+      <button id="run" class="primary" disabled>Loading…</button>
+      <button id="reset" class="button icon" title="Reset dots" aria-label="Reset dots" data-icon="reset"></button>
+    </div>
+    <div class="editStatus" id="editStatus" hidden>
+      <span id="editNote" role="status"></span>
+      <button id="undoEdits" class="small" hidden>Revert</button>
+    </div>
+    <div class="scroll">
+      <fieldset id="tools" disabled>
+        <section class="source">
+          <canvas id="thumb" width="132" height="132" aria-label="Reference thumbnail"></canvas>
+          <div>
+            <div class="line"><strong id="sourceName">Default portrait</strong>
+              <button class="icon" id="restore" title="Restore default portrait" aria-label="Restore default portrait" data-icon="reset" hidden></button>
+            </div>
+            <button class="button" id="choose" data-icon="upload" title="Select or drop a reference image">Load image</button>
+          </div>
+        </section>
+        <section>
+          <div class="line heading">
+            <h2>Ink layers</h2>
+            <button class="small" id="add" data-icon="plus">Add ink</button>
+          </div>
+          <div class="line hint">Top layer prints last<button id="autoChance" class="small" title="Restore chances weighted toward back layers">Reset chances</button></div>
+          <div id="inks"></div>
+          <label class="line paper">
+            <input type="color" aria-label="Background color" id="paper" value="#ffffff">
+            <span>Background</span><output id="paperValue">#FFFFFF</output>
+          </label>
+        </section>
+        <section>
+          <h2>Generation</h2>
+          <div class="grid">
+            <label>Candidates<input type="number" min="1" max="256" id="candidates" step="1" title="Candidates compared per generation"></label>
+            <label>Dots per generation<input type="number" min="1" max="64" id="batch" step="1" title="Number of dots added per accepted generation"></label>
+            <label>Min radius <small>mm</small><input type="number" min="0.01" step="any" id="minR"></label>
+            <label>Max radius <small>mm</small><input type="number" min="0.01" step="any" id="maxR"></label>
+          </div>
+          <div class="grid">
+            <label>Render size <small>px</small><input type="number" id="resolution" step="1" min="128" max="4096"></label>
+            <div class="rasterSize"><small>Canvas pixels</small><output id="raster"></output></div>
+          </div>
+          <p class="hint" id="rasterNote">Longest side in pixels. Larger images use more memory.</p>
+        </section>
+        <section id="pageSection">
+          <div class="line heading"><h2>Paper size</h2><small>Millimeters</small></div>
+          <div class="line presets">
+            <select id="paperSize" aria-label="Paper size"><option value="">Custom</option></select>
+            <button class="button icon" id="rotate" title="Swap paper width and height" aria-label="Rotate paper" data-icon="rotate"></button>
+          </div>
+          <div class="grid">
+            <label>Width<input type="number" id="w" step="any" min="1" max="5000"></label>
+            <label>Height<input type="number" id="h" step="any" min="1" max="5000"></label>
+          </div>
+          <label class="check"><input type="checkbox" id="lockRatio" checked> Lock aspect ratio <output id="ratioValue">1:1</output></label>
+          <div class="line subheading"><strong>Margins</strong>
+            <label class="check"><input type="checkbox" id="link" aria-label="Link margins" checked> Linked</label>
+          </div>
+          <div class="grid" id="marginInputs">
+            <label>Top<input type="number" min="0" step="any" id="top"></label>
+            <label>Bottom<input type="number" min="0" step="any" id="bottom" disabled></label>
+            <label>Left<input type="number" min="0" step="any" id="left" disabled></label>
+            <label>Right<input type="number" min="0" step="any" id="right" disabled></label>
+          </div>
+          <div class="line derived"><span>Print area</span><output id="printArea" aria-live="polite"></output></div>
+          <p class="hint" id="pageNote" hidden></p>
+        </section>
+        <section id="plotSection">
+          <div class="line heading"><h2>G-code</h2><small>Absolute · mm</small></div>
+          <p class="hint">Changes apply to the current dots immediately.</p>
+          <div class="grid">
+            <label>Z zero above paper <small>mm</small><input type="number" id="blockHeight" min="0" step="any"></label>
+            <div class="rasterSize"><small>Paper Z</small><output id="bedZ"></output></div>
+          </div>
+          <p class="hint">All Z inputs below are measured from the paper. Negative values compress the nib. Machine Z subtracts this reference height once.</p>
+          <label class="selectRow">XY origin
+            <select id="origin">
+              <option value="bottom">Lower left · Y up</option>
+              <option value="top">Upper left · Y down</option>
+            </select>
+          </label>
+          <div class="grid">
+            <label>Small dot Z <small>mm</small><input type="number" step="any" id="zSmall"></label>
+            <label>Large dot Z <small>mm</small><input type="number" step="any" id="zLarge"></label>
+            <label>Lift above paper <small>mm</small><input type="number" step="any" min="0.001" id="lift"></label>
+            <label>Dot dwell <small>ms</small><input type="number" step="any" min="0" id="dwell"></label>
+          </div>
+          <div class="line derived"><span>Machine Z · dots</span><output id="contactValues"></output></div>
+          <div class="line derived"><span>Machine Z · travel</span><output id="travelZ"></output></div>
+          <label class="selectRow" id="dwellRow" hidden>Controller dwell units
+            <select id="dwellUnit">
+              <option value="s">G4 P · seconds</option>
+              <option value="ms">G4 P · milliseconds</option>
+            </select>
+          </label>
+          <div class="line subheading"><strong>Feed rates</strong><small>mm/min</small></div>
+          <div class="grid">
+            <label>XY travel<input type="number" min="0.001" step="any" id="travelFeed"></label>
+            <label>Plunge<input type="number" min="0.001" step="any" id="plunge"></label>
+            <label>Retract<input type="number" min="0.001" step="any" id="retract"></label>
+          </div>
+          <label class="check"><input type="checkbox" id="park"> Park after each ink</label>
+          <div class="grid triple" id="parking">
+            <label>Park X<input type="number" step="any" id="parkX"></label>
+            <label>Park Y<input type="number" step="any" id="parkY"></label>
+            <label>Park Z <small>mm</small><input type="number" step="any" id="parkZ"></label>
+          </div>
+          <div class="line derived" id="parkReadout"><span>Machine Z · park</span><output id="parkValue"></output></div>
+          <div class="line subheading"><strong>Path optimization</strong></div>
+          <div class="grid">
+            <label>Columns<input type="number" step="1" min="0" max="2048" id="columns"></label>
+            <label>Spacing factor<input type="number" min="0" step="any" id="spacing"></label>
+          </div>
+          <p class="hint">Zero columns selects automatically. Spacing multiplies the sum of two radii to separate nearby wet dots into later passes.</p>
+          <div class="line subheading"><strong>Drying between overlays</strong></div>
+          <label style="display:block;margin-top:10px;font-size:12px">Wait in seconds<input type="number" id="dryTime" value="0" min="0" max="86400" step="any" aria-label="Drying wait in seconds"></label>
+          <label class="selectRow">Fan output
+            <select id="fan"><option value="off">Off</option><option value="M7">Load 1 · M7</option><option value="M8">Load 2 · M8</option></select>
+          </label>
+          <label class="check"><input type="checkbox" id="sweep"> Sweep printhead fan</label>
+          <div id="sweepSettings" hidden>
+            <div class="grid">
+              <label>Rows<input type="number" id="sweepRows" min="1" max="100" step="1"></label>
+              <label>Feed <small>mm/min</small><input type="number" id="sweepFeed" min="0.001" step="any"></label>
+              <label>Nib clearance <small>mm</small><input type="number" id="sweepHeight" min="0.001" step="any"></label>
+              <div class="rasterSize"><small>Machine Z · fan</small><output id="sweepZ"></output></div>
+            </div>
+            <p class="hint" id="sweepEstimate"></p>
+            <p class="hint">One full sweep over the print area per drying interval. Wait time is a minimum. Check head and fan clearance over the whole path.</p>
+          </div>
+          <p class="hint" id="dryNote"></p>
+          <p class="hint">The nib lifts between overlays. Allow separate drying time between ink files.</p>
+          <p class="hint" id="profileNote" role="status"></p>
+          <button class="button full" id="profileReset">Restore plotter defaults</button>
+        </section>
+      </fieldset>
+    </div>
+    <footer aria-label="Generator status">
+      <div class="line"><strong id="status">Loading</strong><span id="rate"></span></div>
+      <dl>
+        <div><dt>Dots</dt><dd id="dotCount">0</dd></div>
+        <div><dt title="100% minus normalized root mean square RGB error">Match</dt><dd id="match">—</dd></div>
+        <div><dt>Generations</dt><dd id="genCount">0</dd></div>
+        <div><dt>Accepted</dt><dd id="accepted">0</dd></div>
+      </dl>
+    </footer>
+  </aside>
+  <div id="shade"></div>
+  <div id="drop" hidden>Drop an image or Dotpress SVG</div>
+  <main>
+    <header class="bar">
+      <button class="icon mobile" id="openMenu" data-icon="sliders" aria-label="Open print controls"></button>
+      <nav aria-label="Canvas view">
+        <button data-mode="print" data-icon="layers" aria-pressed="true" title="Artwork">Artwork</button>
+        <button data-mode="source" data-icon="image" title="Reference">Reference</button>
+        <button data-mode="pattern" data-icon="swatches" title="Test pattern" aria-pressed="false" disabled>Test pattern</button>
+        <button data-mode="plot" data-icon="route" title="Optimized G-code preview">G-code</button>
+        <button data-mode="motion" data-icon="cube" title="3D G-code motion preview" aria-pressed="false">3D path</button>
+      </nav>
+      <div class="fileButtons">
+        <button id="load" data-icon="folder" title="Open or drop a Dotpress SVG" aria-label="Load SVG">Load SVG</button>
+        <button class="button" id="export" aria-label="Export" data-icon="download">Export</button>
+      </div>
+    </header>
+    <div class="workbench">
+    <div class="desk">
+      <div id="viewport">
+        <div id="mount">
+          <div id="sheet">
+            <canvas id="art" aria-label="Composite print"></canvas>
+            <canvas id="reference" aria-label="Source fitted to page" hidden></canvas>
+            <canvas id="playback" aria-label="Dot playback" hidden></canvas>
+            <canvas id="travel" aria-label="Recent tool movement" hidden></canvas>
+            <div id="margin"></div>
+          </div>
+        </div>
+      </div>
+      <section id="pattern" aria-label="Test pattern" hidden>
+        <div class="patternBody">
+          <div class="line">
+            <h2>Test pattern</h2>
+            <div class="line" title="Paper color"><i id="patternChip"></i><span id="patternPaper"></span></div>
+          </div>
+          <p>Select the swatch closest to your dried ink. Fine-tune with the slider. The ring shows your current density.</p>
+          <div class="patternHead" aria-hidden="true"><span>Ink</span><span>Pigment Density</span><span>Current</span></div>
+          <div id="swatches"></div>
+        </div>
+      </section>
+      <div id="motionDesk" hidden>
+        <canvas id="motionCanvas" aria-label="3D plotter motion. Drag to orbit, shift-drag to pan, scroll to zoom." tabindex="0"></canvas>
+        <div class="motionHUD">
+          <div><i id="motionSwatch"></i><strong id="motionMove"></strong> <span id="motionFeed"></span></div>
+          <output id="xyz"></output>
+          <small id="calibration">Reference Z 0 · Paper Z −10 mm</small>
+        </div>
+        <div class="motionClock"><output id="motionTime"></output><small>Estimated motion time</small></div>
+        <div class="motionHelp">Drag to orbit · Shift-drag to pan · Scroll to zoom</div>
+        <div class="motionLegend"><span>XY travel</span><span>Plunge / lift</span></div>
+      </div>
+      <div id="message" role="status" hidden></div>
+    </div>
+    <section id="pool" aria-label="Live candidates" hidden>
+      <div class="line"><h2>Candidates</h2><span id="trialCount"></span></div>
+      <div id="trialGrid"></div>
+      <div class="line" id="trialPager" hidden>
+        <button class="icon" data-icon="prev" id="prevTrials" aria-label="Previous candidates"></button>
+        <span id="trialPage"></span>
+        <button class="icon" data-icon="next" id="nextTrials" aria-label="Next candidates"></button>
+      </div>
+      <p id="outcome"></p>
+      <figure id="otherWinner" class="winner" hidden><canvas></canvas><figcaption></figcaption></figure>
+    </section>
+    </div>
+    <div class="viewTools">
+      <div class="line">
+        <button id="guides" aria-pressed="true" data-icon="guide" title="Toggle margin guide">Margins</button>
+        <button id="togglePool" aria-pressed="true" data-icon="grid" title="Show candidate previews while generating" aria-label="Candidate previews">Candidates</button>
+      </div>
+      <button id="dimensions" title="Edit page and margins"></button>
+      <div id="motionTools" class="line" hidden>
+        <label for="zScale">Z scale</label>
+        <select id="zScale" aria-label="Vertical display scale">
+          <option value="1">1×</option><option value="3" selected>3×</option><option value="6">6×</option><option value="12">12×</option>
+        </select>
+        <button id="resetCamera" data-icon="rotate" title="Reset 3D view" aria-label="Reset 3D view">Reset view</button>
+      </div>
+      <div class="zoom">
+        <button class="icon" id="minus" data-icon="minus" title="Zoom out" aria-label="Zoom out"></button>
+        <button id="fit" title="Fit to window">Fit</button>
+        <button class="icon" id="plus" data-icon="plus" title="Zoom in" aria-label="Zoom in"></button>
+      </div>
+    </div>
+    <div id="trailBar" hidden>
+      <label id="paths"><input type="checkbox" id="showPath" checked> Trail</label>
+      <label id="fullLabel"><input type="checkbox" id="fullTrail" checked> Full length</label>
+      <select id="trailScope" aria-label="Trail history"><option value="pass">This pass</option><option value="all">All passes</option></select>
+      <input type="range" min="0.1" max="3" value="0.6" step="0.1" id="trailWidth" aria-label="Trail line width in pixels">
+      <output for="trailWidth" id="trailValue">0.6 px</output>
+      <label id="paperToggle"><input type="checkbox" id="showPaper" checked> Paper</label>
+    </div>
+    <section id="transport" aria-label="Timeline" hidden>
+      <div class="line">
+        <div class="line" id="timelineTitle">
+          <label for="frameNo"><span>Accepted </span>generation</label>
+          <input type="number" id="frameNo" min="0" max="0" step="1" aria-label="Accepted generation">
+          <span id="totalSteps"></span>
+        </div>
+        <strong id="trackTitle" hidden></strong>
+        <span id="position"></span>
+        <select id="speed" aria-label="Playback speed">
+          <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
+          <option value="1">1×</option><option value="2">2×</option><option value="3">3×</option>
+          <option selected value="5">5×</option><option value="10">10×</option><option value="20">20×</option>
+          <option value="50">50×</option><option value="100">100×</option><option value="500">500×</option>
+        </select>
+      </div>
+      <div class="line">
+        <button id="restart" class="icon" data-icon="first" aria-label="Go to beginning" title="Go to beginning"></button>
+        <button id="prev" class="icon" data-icon="prev" aria-label="Previous step" title="Previous step"></button>
+        <button id="play" class="primary icon" aria-label="Play"></button>
+        <button id="next" class="icon" data-icon="next" aria-label="Next step" title="Next step"></button>
+        <div id="ribbon">
+          <canvas id="stripes" aria-hidden="true" width="1600" height="12"></canvas>
+          <input id="seek" type="range" aria-label="Playback position" min="0" max="1" value="0">
+        </div>
+        <button id="end" class="icon" data-icon="last" aria-label="Go to end" title="Go to end"></button>
+      </div>
+    </section>
+  </main>
+  <input hidden type="file" accept="image/png,image/jpeg,image/webp,image/avif,image/bmp,image/gif" id="imageFile">
+  <input hidden type="file" accept=".svg,image/svg+xml" id="svgFile">
+  <dialog id="resetOptions" aria-labelledby="resetTitle">
+    <form method="dialog">
+      <div class="line heading">
+        <h2 id="resetTitle">Reset Dotpress</h2>
+        <button class="icon" value="cancel" aria-label="Cancel" autofocus data-icon="x"></button>
+      </div>
+      <p id="restoreNote">Restore the settings saved in this browser when you opened Dotpress. Keep your image and dots.</p>
+      <button class="primary full" id="restoreSettings" value="saved" aria-describedby="restoreNote">Restore saved settings</button>
+      <hr>
+      <p id="freshNote">Clear all dots and saved settings. Restore the original image and factory defaults, paused at generation zero.</p>
+      <button class="button full" id="startFresh" value="fresh" aria-describedby="freshNote">Start fresh</button>
+    </form>
+  </dialog>
+  <dialog id="confirm">
+    <h2 id="question"></h2><p id="explain"></p>
+    <form method="dialog" class="line">
+      <button class="button" value="cancel">Cancel</button>
+      <button class="primary" id="proceed" value="ok">Continue</button>
+    </form>
+  </dialog>
+  <dialog id="exports">
+    <div class="line heading"><h2>Export artwork</h2><button class="icon" id="close" data-icon="x" aria-label="Close"></button></div>
+    <p id="summary"></p>
+    <small id="runTime"></small>
+    <p id="exportNotice" hidden>Export uses the current dots and latest plotter settings. Pending artwork changes apply on the next run.</p>
+    <label class="include" id="allLabel" hidden><input type="checkbox" id="allPasses"> Export the entire selected print</label>
+    <div class="exportGrid">
+      <button class="button" id="svg" data-icon="layers">Save SVG</button>
+      <button class="button" id="png" data-icon="image">Save PNG</button>
+      <button class="button" id="videoExport" data-icon="film">Video</button>
+      <button class="button" id="objExport" data-icon="cube">OBJ paths</button>
+    </div>
+    <label class="include"><input type="checkbox" id="includeSource" checked> Include reference image in SVG</label>
+    <p id="svgNote">Your image is embedded for resuming. Uncheck to share only the dots and their replay order.</p>
+    <hr>
+    <div class="line"><h3>Optimized G-code</h3><button class="small" id="editMachine" data-icon="sliders">Settings</button></div>
+    <p>Print in this order. Let each ink dry before starting the next file.</p>
+    <div id="files"></div>
+    <p id="machine"></p>
+    <button class="primary full" id="zip" data-icon="download">All passes · ZIP</button>
+  </dialog>
+  <dialog id="objDialog" aria-labelledby="objTitle">
+    <div class="line heading"><h2 id="objTitle">Export OBJ paths</h2><button class="icon" id="objBack" data-icon="x" aria-label="Back to exports"></button></div>
+    <p id="objSummary"></p>
+    <label class="selectRow">Geometry
+      <select id="objFormat"><option value="lines">Path lines</option><option value="mesh">Tube mesh</option></select>
+    </label>
+    <div class="grid" id="objFields">
+      <label>Units<select id="objUnits"><option value="mm">Millimeters</option><option value="m">Meters</option></select></label>
+      <label>Tube diameter <small>mm</small><input type="number" id="tubeSize" min="0.01" max="20" value="0.3" step="any"></label>
+    </div>
+    <p id="objNote" role="status"></p>
+    <div id="objFiles"></div>
+    <hr>
+    <p>Each OBJ uses the plotter’s XYZ axes at true scale. The ZIP includes motion.json with ink colors, paper position and timed moves for playback.</p>
+    <button class="primary full" id="objZip" data-icon="download">All paths + timing · ZIP</button>
+  </dialog>
+  <dialog id="movieDialog" aria-labelledby="movieHeading">
+    <div class="line heading">
+      <h2 id="movieHeading">Render video</h2>
+      <button class="icon" id="movieBack" data-icon="x" aria-label="Back to exports"></button>
+    </div>
+    <p id="movieSummary"></p>
+    <div id="movieStage">
+      <canvas id="movieCanvas" aria-label="Rendering progress"></canvas>
+      <video id="moviePreview" hidden controls playsinline muted loop></video>
+    </div>
+    <fieldset id="movieControls" class="grid">
+      <label class="selectRow" id="movieOrderRow">Replay
+        <select id="movieOrder">
+          <option value="generation">Accepted generations</option>
+          <option value="plot">Optimized G-code</option>
+          <option value="motion">3D G-code motion</option>
+        </select>
+      </label>
+      <label>Duration <small>seconds</small><input id="movieLength" type="number" value="12" min="1" max="300" step="1"></label>
+      <label>Frame rate<select id="movieRate"><option value="24">24 fps</option><option value="30" selected>30 fps</option><option value="60">60 fps</option></select></label>
+      <label class="check"><input type="checkbox" id="movieEvery"> Every step</label>
+      <label class="check" id="moviePathRow" hidden><input type="checkbox" id="moviePath" checked> Show trail</label>
+      <label class="check" id="moviePaperRow" hidden><input type="checkbox" id="moviePaper" checked> Show paper</label>
+      <label class="check" id="movieFullRow" hidden><input type="checkbox" id="movieFull" checked> Full length</label>
+      <label class="selectRow" id="movieScopeRow" hidden>Trail<select id="movieScope"><option value="pass">This pass</option><option value="all">All passes</option></select></label>
+    </fieldset>
+    <progress id="movieProgress" hidden max="1" value="0"></progress>
+    <p id="movieInfo" role="status"></p>
+    <div class="line">
+      <button class="primary" id="movieRender" data-icon="film">Render video</button>
+      <button class="button" id="movieCancel" hidden>Cancel</button>
+      <button class="primary" id="movieSave" data-icon="download" hidden>Save video</button>
+    </div>
+  </dialog>
+  <script src="./script.js"></script>
+</body>
+</html>
