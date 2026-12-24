@@ -1,0 +1,25 @@
+doctype html
+html(lang="en")
+	head
+		include _head
+		link(rel="stylesheet", href="/css/pens-login.css")
+	body.home-page
+		include _header
+		section.pen-login
+			h2 Sign in
+			if sent
+				if next && next !== '/pens'
+					p A sign-in link is on its way. It opens this pen and keeps the edits from this browser. It expires in 20 minutes.
+				else
+					p A sign-in link is on its way. It expires in 20 minutes.
+			else
+				p This emails you a one-time link. There is no password and no account.
+				if error
+					p= error
+				form(method="post" action="/pens/login")
+					input(type="hidden" name="next" value=next)
+					button(type="submit") Email me a sign-in link
+			p
+				a(href=next && next !== '/pens' ? next : '/pens')= next && next !== '/pens' ? 'Back to the pen' : 'Back to pens'
+		script(src="/js/pens-login.js")
+		include _footer

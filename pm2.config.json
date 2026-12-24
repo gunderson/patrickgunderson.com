@@ -4,9 +4,13 @@
 	"instances": 1,
 	"exec_mode": "cluster",
 	"watch": true,
-	"ignore_watch": ["node_modules", "built"],
+	"ignore_watch": ["node_modules", "built", "pens"],
 	"merge_logs": true,
 	"env": {
-		"PORT": 3000
+		"PORT": 3000,
+		"PEN_GIT_SYNC": "1",
+		"PEN_EMAIL_TO": "pat@theorigin.net",
+		"PEN_EMAIL_FROM": "pens@patrickgunderson.com",
+		"PEN_PUBLIC_URL": "https://patrickgunderson.com"
 	}
 }
