@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Build a portrait from layers of ink dots, replay its evolution and export SVG artwork or G-code for a plotter.">
+  <meta name="description" content="Build a portrait from layers of dots or pen strokes, replay its evolution and export SVG artwork or G-code for a plotter.">
   <link rel="canonical" href="https://patrickgunderson.com/dotpress/">
   <link rel="icon" href="/images/favicon.png">
   <title>Dotpress · Genetic Portrait</title>
-  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./style.css?v=pen-1">
 </head>
 <body>
   <aside id="sidebar" aria-label="Print controls">
@@ -23,6 +23,10 @@
       <button class="small" id="defaults" title="Restore settings or start fresh" aria-haspopup="dialog" disabled>Reset to defaults</button>
       <button id="closeMenu" class="icon mobile" aria-label="Close controls" data-icon="x"></button>
     </header>
+    <div id="generators" role="group" aria-label="Drawing system">
+      <button id="dotsMode" aria-pressed="true" disabled><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="5" cy="5" r="3"/><circle cx="15" cy="5" r="2"/><circle cx="5" cy="15" r="2"/><circle cx="15" cy="15" r="4"/></svg>Dots</button>
+      <button id="penMode" aria-pressed="false" disabled><svg viewBox="0 0 20 20" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 11 11 2M3 17 17 3M10 18 18 10"/></svg>Pen strokes</button>
+    </div>
     <div class="actions">
       <button id="run" class="primary" disabled>Loading…</button>
       <button id="reset" class="button icon" title="Reset dots" aria-label="Reset dots" data-icon="reset"></button>
@@ -42,6 +46,34 @@
             <button class="button" id="choose" data-icon="upload" title="Select or drop a reference image">Load image</button>
           </div>
         </section>
+        <section id="penControls" hidden>
+          <div class="line heading"><h2>Pen strokes</h2><button class="small" id="penTest">Calibrate</button></div>
+          <label class="selectRow">Tip<select id="penTip">
+            <option value="ball">Ballpoint</option><option value="chisel">Fixed chisel</option><option value="flex">Flex nib</option>
+          </select></label>
+          <div class="grid">
+            <label>Nib width <small>mm</small><input type="number" step="any" min="0.05" max="5" id="penWidth"></label>
+            <label>Nib angle <small>°</small><input type="number" step="any" min="-360" max="360" id="penAngle"></label>
+          </div>
+          <label class="density" id="pressureControl"><span>Peak</span><input type="range" min="0" max="100" step="1" id="penPressure" aria-label="Peak pressure"><output id="pressureValue"></output></label>
+          <p class="hint" id="nibHint"></p>
+          <div class="grid">
+            <label>Min length <small>mm</small><input type="number" step="any" min="0.1" id="penMin"></label>
+            <label>Max length <small>mm</small><input type="number" step="any" min="0.1" id="penMax"></label>
+          </div>
+          <label class="selectRow">Directions<select id="penDirections">
+            <option value="8">8 · Octagonal</option><option value="3">3 · Original</option><option value="4">4 · Orthogonal</option>
+            <option value="6">6 · Hexagonal</option><option value="12">12 · 30°</option><option value="16">16 · 22.5°</option><option value="0">Custom</option>
+          </select></label>
+          <label id="angleList">Angles in degrees<input type="text" id="penCustom" maxlength="512" placeholder="0, 30, 90, 120"></label>
+          <div class="grid">
+            <label>Rotation <small>°</small><input type="number" step="any" min="-360" max="360" id="penRotation"></label>
+            <label>Start grid <small>mm</small><input type="number" step="any" min="0" id="penGrid"></label>
+          </div>
+          <label class="check"><input type="checkbox" id="penMatch"> Match grid to nib width</label>
+          <p class="hint" id="gridHelp"></p>
+          <p class="hint error" id="penError" hidden></p>
+        </section>
         <section>
           <div class="line heading">
             <h2>Ink layers</h2>
@@ -58,7 +90,7 @@
           <h2>Generation</h2>
           <div class="grid">
             <label>Candidates<input type="number" min="1" max="256" id="candidates" step="1" title="Candidates compared per generation"></label>
-            <label>Dots per generation<input type="number" min="1" max="64" id="batch" step="1" title="Number of dots added per accepted generation"></label>
+            <label>Marks per generation<input type="number" min="1" max="64" id="batch" step="1" title="Number of marks added per accepted generation"></label>
             <label>Min radius <small>mm</small><input type="number" min="0.01" step="any" id="minR"></label>
             <label>Max radius <small>mm</small><input type="number" min="0.01" step="any" id="maxR"></label>
           </div>
@@ -93,7 +125,7 @@
         </section>
         <section id="plotSection">
           <div class="line heading"><h2>G-code</h2><small>Absolute · mm</small></div>
-          <p class="hint">Changes apply to the current dots immediately.</p>
+          <p class="hint">Changes apply to the current marks immediately.</p>
           <div class="grid">
             <label>Z zero above paper <small>mm</small><input type="number" id="blockHeight" min="0" step="any"></label>
             <div class="rasterSize"><small>Paper Z</small><output id="bedZ"></output></div>
@@ -105,13 +137,19 @@
               <option value="top">Upper left · Y down</option>
             </select>
           </label>
+          <div class="grid" id="penMachine" hidden>
+            <label>Contact Z <small>mm</small><input type="number" step="any" id="penZ"></label>
+            <label>Full pressure Z <small>mm</small><input type="number" step="any" id="flexZ"></label>
+            <label>Drawing <small>mm/min</small><input type="number" min="0.001" step="any" id="drawFeed"></label>
+          </div>
+          <p class="hint" id="penZNote" hidden></p>
           <div class="grid">
             <label>Small dot Z <small>mm</small><input type="number" step="any" id="zSmall"></label>
             <label>Large dot Z <small>mm</small><input type="number" step="any" id="zLarge"></label>
             <label>Lift above paper <small>mm</small><input type="number" step="any" min="0.001" id="lift"></label>
-            <label>Dot dwell <small>ms</small><input type="number" step="any" min="0" id="dwell"></label>
+            <label>End dwell <small>ms</small><input type="number" step="any" min="0" id="dwell"></label>
           </div>
-          <div class="line derived"><span>Machine Z · dots</span><output id="contactValues"></output></div>
+          <div class="line derived"><span>Machine Z · contact</span><output id="contactValues"></output></div>
           <div class="line derived"><span>Machine Z · travel</span><output id="travelZ"></output></div>
           <label class="selectRow" id="dwellRow" hidden>Controller dwell units
             <select id="dwellUnit">
@@ -132,6 +170,7 @@
             <label>Park Z <small>mm</small><input type="number" step="any" id="parkZ"></label>
           </div>
           <div class="line derived" id="parkReadout"><span>Machine Z · park</span><output id="parkValue"></output></div>
+          <div id="dotRoute">
           <div class="line subheading"><strong>Path optimization</strong></div>
           <div class="grid">
             <label>Columns<input type="number" step="1" min="0" max="2048" id="columns"></label>
@@ -156,6 +195,7 @@
           </div>
           <p class="hint" id="dryNote"></p>
           <p class="hint">The nib lifts between overlays. Allow separate drying time between ink files.</p>
+          </div>
           <p class="hint" id="profileNote" role="status"></p>
           <button class="button full" id="profileReset">Restore plotter defaults</button>
         </section>
@@ -164,7 +204,7 @@
     <footer aria-label="Generator status">
       <div class="line"><strong id="status">Loading</strong><span id="rate"></span></div>
       <dl>
-        <div><dt>Dots</dt><dd id="dotCount">0</dd></div>
+        <div><dt id="markLabel">Dots</dt><dd id="dotCount">0</dd></div>
         <div><dt title="100% minus normalized root mean square RGB error">Match</dt><dd id="match">—</dd></div>
         <div><dt>Generations</dt><dd id="genCount">0</dd></div>
         <div><dt>Accepted</dt><dd id="accepted">0</dd></div>
@@ -195,7 +235,7 @@
           <div id="sheet">
             <canvas id="art" aria-label="Composite print"></canvas>
             <canvas id="reference" aria-label="Source fitted to page" hidden></canvas>
-            <canvas id="playback" aria-label="Dot playback" hidden></canvas>
+            <canvas id="playback" aria-label="Plot playback" hidden></canvas>
             <canvas id="travel" aria-label="Recent tool movement" hidden></canvas>
             <div id="margin"></div>
           </div>
@@ -206,6 +246,15 @@
           <div class="line">
             <h2>Test pattern</h2>
             <div class="line" title="Paper color"><i id="patternChip"></i><span id="patternPaper"></span></div>
+          </div>
+          <div id="penSheet" hidden>
+            <div class="line"><select id="testInk" aria-label="Test ink"></select>
+              <button class="button" id="testGuide">Guide SVG</button>
+              <button class="button" id="testPaths">Plot SVG</button>
+              <button class="primary" id="testCode">G-code</button>
+            </div>
+            <p id="testCaption"></p>
+            <div id="testPreview"></div>
           </div>
           <p>Select the swatch closest to your dried ink. Fine-tune with the slider. The ring shows your current density.</p>
           <div class="patternHead" aria-hidden="true"><span>Ink</span><span>Pigment Density</span><span>Current</span></div>
@@ -221,7 +270,7 @@
         </div>
         <div class="motionClock"><output id="motionTime"></output><small>Estimated motion time</small></div>
         <div class="motionHelp">Drag to orbit · Shift-drag to pan · Scroll to zoom</div>
-        <div class="motionLegend"><span>XY travel</span><span>Plunge / lift</span></div>
+        <div class="motionLegend"><span>XY travel</span><span>Plunge / lift</span><span id="drawLegend" hidden>Draw</span></div>
       </div>
       <div id="message" role="status" hidden></div>
     </div>
@@ -301,10 +350,10 @@
         <h2 id="resetTitle">Reset Dotpress</h2>
         <button class="icon" value="cancel" aria-label="Cancel" autofocus data-icon="x"></button>
       </div>
-      <p id="restoreNote">Restore the settings saved in this browser when you opened Dotpress. Keep your image and dots.</p>
+      <p id="restoreNote">Restore the settings saved in this browser when you opened Dotpress. Keep your image and marks.</p>
       <button class="primary full" id="restoreSettings" value="saved" aria-describedby="restoreNote">Restore saved settings</button>
       <hr>
-      <p id="freshNote">Clear all dots and saved settings. Restore the original image and factory defaults, paused at generation zero.</p>
+      <p id="freshNote">Clear all marks and saved settings. Restore the original image and factory defaults, paused at generation zero.</p>
       <button class="button full" id="startFresh" value="fresh" aria-describedby="freshNote">Start fresh</button>
     </form>
   </dialog>
@@ -319,7 +368,7 @@
     <div class="line heading"><h2>Export artwork</h2><button class="icon" id="close" data-icon="x" aria-label="Close"></button></div>
     <p id="summary"></p>
     <small id="runTime"></small>
-    <p id="exportNotice" hidden>Export uses the current dots and latest plotter settings. Pending artwork changes apply on the next run.</p>
+    <p id="exportNotice" hidden>Export uses the current marks and latest plotter settings. Pending artwork changes apply on the next run.</p>
     <label class="include" id="allLabel" hidden><input type="checkbox" id="allPasses"> Export the entire selected print</label>
     <div class="exportGrid">
       <button class="button" id="svg" data-icon="layers">Save SVG</button>
@@ -328,7 +377,7 @@
       <button class="button" id="objExport" data-icon="cube">OBJ paths</button>
     </div>
     <label class="include"><input type="checkbox" id="includeSource" checked> Include reference image in SVG</label>
-    <p id="svgNote">Your image is embedded for resuming. Uncheck to share only the dots and their replay order.</p>
+    <p id="svgNote">Your image is embedded for resuming. Uncheck to share only the marks and their replay order.</p>
     <hr>
     <div class="line"><h3>Optimized G-code</h3><button class="small" id="editMachine" data-icon="sliders">Settings</button></div>
     <p>Print in this order. Let each ink dry before starting the next file.</p>
@@ -386,6 +435,6 @@
       <button class="primary" id="movieSave" data-icon="download" hidden>Save video</button>
     </div>
   </dialog>
-  <script src="./script.js"></script>
+  <script type="module" src="./script.js?v=pen-1"></script>
 </body>
 </html>

@@ -539,3 +539,22 @@ button.sample[aria-pressed=true] span { font-weight:bold; text-decoration:underl
   nav button svg {display:none}
   .fileButtons button {padding:0 7px}
 }
+
+/* The selector stays available while generating. Changing systems stages
+   the new controls until Run so the previous print can still be saved. */
+#generators {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); flex:none; margin:12px 18px 0; padding:3px; gap:3px; background:#161615; border:1px solid #393936; border-radius:5px}
+#generators button {padding-inline:4px; height:29px; gap:7px}
+#generators button[aria-pressed=true] {color:var(--acid); background:#353831}
+#generators+.actions {padding-top:10px}
+#penTest {color:var(--acid)}
+#angleList {display:block; color:#cacac2; margin-top:10px; font-size:12px}
+#penCustom {font:13px var(--mono); color:inherit; background:#171716; border:1px solid var(--line); border-radius:2px; width:100%; padding:7px; margin-top:5px}
+#pressureControl {margin-top:12px; --tone:var(--acid)}
+#penSheet {margin:18px 0 24px}
+#penSheet .line {justify-content:flex-start; flex-wrap:wrap}
+#testInk {flex:1; min-width:145px; margin:0; height:34px}
+#penSheet p {margin:10px 0 15px; line-height:1.55}
+#testPreview {max-width:790px; margin:auto; line-height:0}
+#testPreview svg {width:100%; height:auto}
+.motionLegend #drawLegend::before {background:var(--acid)}
+@media(max-width:670px){#generators{margin:8px 14px 0}#penSheet button{padding-inline:7px}}

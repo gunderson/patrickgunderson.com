@@ -1,7 +1,20 @@
 // Dotpress · Patrick Gunderson's Genetic Portrait
 // Based on https://codepen.io/gunderson/pen/pomgqXL
-'use strict';
-(() => {
+import {box,canvasSize,clamp,inkName,mm,names,padded,rgb} from './core/page.mjs';
+import {DrawingHistory,selectPlot} from './core/history.mjs';
+import {Competition,chances} from './core/generation.mjs';
+import {PigmentSurface,linearColor,swatchColor} from './core/pigment.mjs';
+import {controllerY,commonMachine,numericFields,checkMachine,workZ,travelHeight,paperHeight,sweepZ,parkHeight,
+  sweeps,planPlot,poseAt,gcode as encodeGcode,motionRoute as buildMotion} from './core/plotter.mjs';
+import {zipFiles} from './core/archive.mjs';
+import * as dauber from './systems/dots.mjs';
+import * as pen from './systems/pen.mjs';
+import {penChart} from './systems/pen-chart.mjs';
+
+let system=dauber;
+const unitName=()=>system===pen?'stroke':'dot';
+const unitPlural=()=>unitName()+'s';
+
 
 // === Defaults and run state ===============================================
 
@@ -12,14 +25,8 @@ const margins = ['top','bottom','left','right'];
 const sizes = ['w','h', ...margins];
 const generation = ['candidates','batch','minR','maxR','resolution'];
 const hex = /^#[0-9a-f]{6}$/i;
-const names = {'#000000':'Black','#00ffff':'Cyan','#ff00ff':'Magenta','#ffff00':'Yellow','#ffffff':'White'};
-const inkName = layer => names[layer.color] || layer.color.toUpperCase();
-const rgb = color => [1,3,5].map(i => parseInt(color.slice(i,i+2),16));
 const count = n => n.toLocaleString('en-US');
 const quantity = (n,word,plural=word+'s') => count(n)+' '+(n===1?word:plural);
-const clamp = (x,min,max) => Math.max(min,Math.min(max,x));
-const mm = n => Number(n.toFixed(3));
-const padded = n => String(n).padStart(2,'0');
 const layerLimit = 32;
 let nextId = 1;
 const ink = (color,density=0.30) => ({id:nextId++,color,density});
@@ -34,17 +41,13 @@ function newRun() {
 let run=null, activeMs=0, resumedAt=0, timelineMs=0;
 const savedRun=r=>r && typeof r.started==='string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(r.started) &&
   Number.isFinite(Date.parse(r.started)) && typeof r.label==='string' && /^\d{8}-\d{6}-\d{3}$/.test(r.label) ? {started:r.started,label:r.label}:null;
-let history = [], iterations = 0, wins = 0, target, source, referenceName, unpaired = false;
+let drawing=new DrawingHistory(), target, source, referenceName, unpaired = false;
 let screen, trial, mode = 'print', running = false, loaded = false, dirty = false;
 let sampleTime = 0, lastCount = 0, lastStats = 0, pendingImage = 0;
-let playback, sequence, plan, cursor = 0, playing = false, lastTick = 0;
+let playback, sequence, plan, playing = false, lastTick = 0;
 let zoom = 1, noticeTimer;
-let camCursor=0, ends=[];
-const canvasSize = (p=page) => {
-  const s = p.resolution/Math.max(p.w,p.h);
-  return [Math.max(1,Math.round(p.w*s)), Math.max(1,Math.round(p.h*s))];
-};
-const box = (p=page) => ({x:p.left,y:p.top,w:p.w-p.left-p.right,h:p.h-p.top-p.bottom});
+let camCursor=0;
+
 
 // === Page validation, presets and margins =================================
 
@@ -54,9 +57,10 @@ function check(p) {
   if (!Number.isInteger(p.resolution) || p.resolution<128 || p.resolution>4096) return 'Use a render size of 128–4096 whole pixels.';
   if (p.w<1 || p.h<1 || p.w>5000 || p.h>5000 || margins.some(k=>p[k]<0)) return 'Use a 1–5000 mm page and nonnegative margins.';
   if (p.minR<0.01 || p.maxR<p.minR) return 'Use radii of at least 0.01 mm, with max ≥ min.';
-  if (2*p.maxR>Math.min(b.w,b.h)) return 'The largest dot must fit inside the margins.';
+  if (!p.pen && 2*p.maxR>Math.min(b.w,b.h)) return 'The largest dot must fit inside the margins.';
   if (!Number.isInteger(p.candidates) || p.candidates<1 || p.candidates>256 ||
-      !Number.isInteger(p.batch) || p.batch<1 || p.batch>64) return 'Use 1–256 candidates and 1–64 dots per generation.';
+      !Number.isInteger(p.batch) || p.batch<1 || p.batch>64) return 'Use 1–256 candidates and 1–64 marks per generation.';
+  if (p.pen) return pen.checkPage(p);
 }
 
 // Stock sizes are paper dimensions; margins are applied separately.
@@ -129,7 +133,7 @@ function showArea(p) {
   $('printArea').textContent=b.w>0 && b.h>0 ? mm(b.w)+' × '+mm(b.h)+' mm' : '—';
   const [width,height]=canvasSize(p);
   $('raster').textContent=check(p)?'—':width+' × '+height;
-  $('rasterNote').textContent='Longest side, 128–4096 px. '+(p.resolution>2048?'High memory use. ':'')+'Changes start a new run. Dot sizes stay in mm.';
+  $('rasterNote').textContent='Longest side, 128–4096 px. '+(p.resolution>2048?'High memory use. ':'')+'Changes start a new run. Mark sizes stay in mm.';
   const key=Math.min(p.w,p.h)+','+Math.max(p.w,p.h);
   $('paperSize').value=Array.from($('paperSize').options).some(o=>o.value===key)?key:'';
 }
@@ -137,31 +141,9 @@ function showArea(p) {
 // === Plotter profile and Z coordinates ====================================
 
 
-const machineDefaults={zSmall:0,zLarge:-3,lift:14,travelFeed:12000,plunge:1200,retract:12000,
-  blockHeight:10,sweep:false,sweepRows:5,sweepFeed:1200,sweepHeight:14,dryTime:0,fan:'off',dwell:0,dwellUnit:'s',origin:'bottom',park:true,parkX:0,parkY:0,parkZ:14,columns:0,spacing:1.1};
-const numericSettings=Object.keys(machineDefaults).filter(k=>typeof machineDefaults[k]==='number');
+const machineDefaults={...commonMachine,...dauber.machineSettings,...pen.machineSettings};
+const numericSettings=numericFields(machineDefaults);
 let machine={...machineDefaults};
-// Every editable Z is relative to the print surface. Only convert at
-// the boundary to the controller, motion preview and geometry exports.
-const workZ=(m,surfaceZ)=>mm(surfaceZ-m.blockHeight);
-const travelHeight=m=>workZ(m,m.lift);
-const paperHeight=m=>workZ(m,0);
-const sweepZ=m=>workZ(m,m.sweepHeight);
-const parkHeight=m=>workZ(m,m.parkZ);
-const sweeps=m=>m.sweep && m.fan!=='off' && m.dryTime>0;
-function checkMachine(m) {
-  if (numericSettings.some(k=>!Number.isFinite(m[k]) || Math.abs(m[k])>1e6)) return 'Use finite values within ±1,000,000.';
-  if (!['top','bottom'].includes(m.origin) || !['s','ms'].includes(m.dwellUnit) || typeof m.park!=='boolean') return 'Invalid origin, dwell or parking mode.';
-  if (Math.min(m.travelFeed,m.plunge,m.retract,m.lift)<0.001) return 'Lift and all feed rates must be positive.';
-  if (m.dwell<0 || m.spacing<0 || !Number.isInteger(m.columns) || m.columns<0 || m.columns>2048) return 'Use nonnegative dwell and spacing and 0–2048 columns.';
-  if (m.dryTime<0 || m.dryTime>86400 || !['off','M7','M8'].includes(m.fan)) return 'Check the fan and wait time (0–86400 s).';
-  if (m.fan!=='off' && m.dwellUnit!=='s') return 'Use seconds for the Onefinity Buildbotics fan profile.';
-  if (m.blockHeight<0 || travelHeight(m)<=paperHeight(m)) return 'Use a nonnegative zero height and raise travel Z above the paper.';
-  if (typeof m.sweep!=='boolean' || !Number.isInteger(m.sweepRows) || m.sweepRows<1 || m.sweepRows>100 || m.sweepFeed<0.001 || m.sweepHeight<0.001) return 'Use 1–100 sweep rows and positive feed and clearance.';
-  if (sweeps(m) && sweepZ(m)<travelHeight(m)) return 'Sweep clearance must be at least '+mm(travelHeight(m)+m.blockHeight)+' mm above paper.';
-  if (Math.max(m.zSmall,m.zLarge)>=m.lift) return 'Set lift above both dot heights.';
-  if (m.park && m.parkZ<m.lift) return 'Park height must be at least as high as lift. Raise park Z or turn parking off.';
-}
 function displayMachine() {
   const m=machine;
   for (const k of numericSettings) $(k).value=m[k];
@@ -176,7 +158,7 @@ function showMachine(m) {
   $('bedZ').textContent=Number.isFinite(m.blockHeight)?paperHeight(m)+' mm':'—';
   $('sweepSettings').hidden=!m.sweep;
   $('sweepZ').textContent=Number.isFinite(sweepZ(m))?sweepZ(m)+' mm':'—';
-  const b=box();
+  const b=box(page);
   const sweepSeconds=60*(b.w*m.sweepRows+b.h*(1-1/m.sweepRows))/m.sweepFeed;
   $('sweepEstimate').textContent=!sweeps(m)?'Select a fan output and a positive wait to enable motion.':
     machineError?'Check settings before sweeping.':'At least '+mm(Math.max(m.dryTime,sweepSeconds))+' s per interval, plus positioning as needed.';
@@ -186,9 +168,10 @@ function showMachine(m) {
   $('dryNote').classList.toggle('error',m.fan!=='off');
   $('parking').hidden=$('parkReadout').hidden=!m.park;
   $('parkValue').textContent=Number.isFinite(parkHeight(m))?parkHeight(m)+' mm':'—';
-  $('contactValues').textContent=[m.zSmall,m.zLarge].map(z=>Number.isFinite(workZ(m,z))?workZ(m,z):'—').join(' → ')+' mm';
+  const heights=penDraft?($('penTip').value==='flex'?[m.penZ,m.flexZ]:[m.penZ]):[m.zSmall,m.zLarge];
+  $('contactValues').textContent=heights.map(z=>Number.isFinite(workZ(m,z))?workZ(m,z):'—').join(' → ')+' mm';
   $('travelZ').textContent=Number.isFinite(travelHeight(m))?travelHeight(m)+' mm':'—';
-  $('profileNote').textContent=machineError || 'Lift, park and fan clearance use the same paper zero as the dots. Confirm machine travel limits before plotting.';
+  $('profileNote').textContent=machineError || (penDraft?'Check the mounted pen, paper zero and clearance before plotting.':'Lift, park and fan clearance use the same paper zero as the marks. Confirm machine travel limits before plotting.');
   $('profileNote').classList.toggle('error',!!machineError);
 }
 function changeMachine() {
@@ -206,8 +189,12 @@ function changeMachine() {
   m.origin=$('origin').value;
   m.dwellUnit=$('dwellUnit').value;
   m.park=$('park').checked;
-  machineError=checkMachine(m) || '';
-  if (!machineError) machine=m;
+  if (penDraft && $('penTip').value!=='flex') m.flexZ=Math.min(m.penZ,m.flexZ);
+  machineError=checkMachine(m,penDraft?pen:dauber) || '';
+  if (!machineError) {
+    machine=m;
+    if (penDraft && $('penTip').value!=='flex') $('flexZ').value=m.flexZ;
+  }
   showMachine(m);
   stagedEdit();
 }
@@ -267,10 +254,7 @@ function drawCandidate(fig,index,dots,won) {
   const regions=[];
   for (const dot of dots) {
     screen.stamp(dot,true);
-    const pad=dot.r*(screen.sx+screen.sy)/2+1;
-    const x=dot.x*screen.sx,y=dot.y*screen.sy;
-    const left=Math.max(0,Math.floor(x-pad)),top=Math.max(0,Math.floor(y-pad));
-    regions.push([left,top,Math.min(screen.w,Math.ceil(x+pad))-left,Math.min(screen.h,Math.ceil(y+pad))-top]);
+    regions.push(system.bounds(screen,dot));
   }
   screen.composite(true,previewBuffer.data);
   const ctx=thumb.getContext('2d');
@@ -285,12 +269,7 @@ function drawCandidate(fig,index,dots,won) {
       previewBuffer.data.set(screen.image.data.subarray(i,i+width*4),i);
     }
   }
-  for (const d of dots) {
-    const x=d.x*thumb.width/page.w,y=d.y*thumb.height/page.h,r=Math.max(7,d.r*thumb.width/page.w+3);
-    ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);
-    ctx.strokeStyle='#111b';ctx.lineWidth=4;ctx.stroke();
-    ctx.strokeStyle=won?'#d1f777':'#fff';ctx.lineWidth=won?2.5:1.6;ctx.stroke();
-  }
+  for (const d of dots) system.highlight(ctx,d,page,won);
   fig.classList.toggle('winner',won);
   fig.lastChild.textContent=padded(index+1)+(won?' ✓':'');
   fig.title='Candidate '+(index+1)+' · '+dots.map(d=>inkName(layers.find(l=>l.id===d.ink))).join(', ');
@@ -318,302 +297,14 @@ function previewEnd({winner,samples,best}) {
   extra.hidden=winner<0 || (winner>=start && winner<start+samples.length);
   if (!extra.hidden) drawCandidate(extra,winner,best,true);
   $('outcome').classList.toggle('accepted',winner>=0);
-  $('outcome').textContent='Gen '+count(iterations)+(winner<0?' · No gain':' · #'+padded(winner+1)+' won');
+  $('outcome').textContent='Gen '+count(drawing.iterations)+(winner<0?' · No gain':' · #'+padded(winner+1)+' won');
   sampleAfter=now+120;
-}
-
-// === Pigment optics =======================================================
-
-// Pigment model. These dimensionless scales describe one dauber impression,
-// not measured paint constants. R-infinity is always the picker color.
-const optical = Object.freeze({
-  scatterChroma:0.14, scatterNeutral:0.43, scatterWhite:2.15,
-  absorption:2.35, blackAbsorption:1.55, response:1.45,
-  dryBuildup:3
-});
-const linear = Float64Array.from({length:256},(_,i)=>{
-  const s=i/255;
-  return s<=0.04045?s/12.92:((s+0.055)/1.055)**2.4;
-});
-// Encode with a linear-light LUT. Resolve every 8-bit code exactly at the endpoints.
-const sRGB = Uint8Array.from({length:65536},(_,i)=>{
-  const y=i/65535;
-  return Math.round(255*(y<=0.0031308?12.92*y:1.055*y**(1/2.4)-0.055));
-});
-const displayByte=x=>sRGB[Math.round(clamp(x,0,1)*65535)];
-const linearColor=color=>rgb(color).map(v=>linear[v]);
-
-// Scale K and S together to bound the absorbing power of very dark channels.
-// The common denominator preserves K/S = (1-q)^2 / (2q), including the
-// pure absorber (q=0) and conservative scatterer (q=1) limits.
-function preparePigment(color,density) {
-  const target=linearColor(color), lo=Math.min(...target), hi=Math.max(...target);
-  const neutral=1-(hi-lo);
-  const scatter=optical.scatterChroma+(optical.scatterNeutral-optical.scatterChroma)*neutral*neutral+
-    (optical.scatterWhite-optical.scatterNeutral)*lo;
-  const absorb=optical.blackAbsorption+(optical.absorption-optical.blackAbsorption)*hi;
-  const d=clamp(density,0,1);
-  const channels=target.map(q=>{
-    const loss=(1-q)**2, norm=2*q*absorb+loss*scatter;
-    const K=absorb*loss*scatter/norm, S=2*q*scatter*absorb/norm;
-    return {q,K,S,rate:Math.sqrt(K*(K+2*S))};
-  });
-  return {channels,d,x:d===1?0:d**optical.response/(1-d),gain:optical.dryBuildup*d*hi};
-}
-function slab(mat,n) {
-  // A uniform, nonabsorbing slab approaches white very slowly. Approximate
-  // the extra hiding power of dried coats with increasing effective optical
-  // thickness. First impressions and absorbing black stay unchanged.
-  // Use one thickness for all channels, without changing the target color.
-  const X=mat.x*n*(1+mat.gain*(n-1)/2);
-  const values=new Float64Array(6);
-  for (let c=0;c<3;c++) {
-    const {q,K,S,rate}=mat.channels[c];
-    let R,T2;
-    if (mat.d===0 || n===0) {R=0; T2=1;}
-    else if (mat.d===1) {R=q; T2=0;}
-    else if (S===0) {R=0; T2=Math.exp(-2*K*X);}
-    else if (K===0) {R=S*X/(1+S*X); T2=1/(1+S*X)**2;}
-    else {
-      // Same finite slab as sinh/cosh, divided by exp(u). No large exponentials.
-      const u=rate*X, loss=-Math.expm1(-2*u);
-      const gap=(1-q)*(1+q), den=gap+q*q*loss;
-      R=q*loss/den;
-      T2=Math.exp(-2*u)*(gap/den)**2;
-    }
-    values[c]=clamp(R,0,1);
-    values[c+3]=clamp(T2,0,(1-values[c])**2);
-  }
-  return values;
-}
-function coating(color,density) {
-  return slab(preparePigment(color,density),1);
-}
-function over(B,R,T2) {
-  return T2===0?R:R+T2*B/Math.max(1e-15,1-R*B);
-}
-// Evaluate each depth directly to avoid cumulative rounding near white.
-// Prepare common counts up front. Cache unusually deep stacks on demand.
-const pigmentCache=new Map();
-function pigment(color,density) {
-  const key=color+'/'+density;
-  let material=pigmentCache.get(key);
-  if (!material) {
-    material=preparePigment(color,density);
-    material.table=Array.from({length:33},(_,n)=>slab(material,n));
-    material.deep=new Map();
-    if (pigmentCache.size>=128) pigmentCache.delete(pigmentCache.keys().next().value);
-    pigmentCache.set(key,material);
-  }
-  return material;
-}
-function deepCoat(mat,n) {
-  let layer=mat.deep.get(n);
-  if (!layer) {
-    layer=slab(mat,n);
-    if (mat.deep.size>=2048) mat.deep.delete(mat.deep.keys().next().value);
-    mat.deep.set(n,layer);
-  }
-  return layer;
-}
-
-// === Dot coverage, layer compositing and fitness ==========================
-
-// An interior pixel stores a count, independent of the ink formulation.
-// Negative cells point to packed boundary records. Full hits remain a count.
-// Failed proposals are discarded by rewinding the scratch arena.
-class EdgePool {
-  constructor() {
-    this.used=0;
-    this.data=new Int32Array(4096);
-    this.fractions=new Float32Array(this.data.buffer);
-    this.weights=new Float64Array(16);
-  }
-  add(state,f,variant) {
-    if (f===1 && !variant) {
-      if (state>=0) return state+1;
-      // Trial records are always private copies, never committed cells.
-      this.data[-state]++;
-      return state;
-    }
-    if (this.used+4>=this.data.length) {
-      const grown=new Int32Array(this.data.length*2);
-      grown.set(this.data); this.data=grown;
-      this.fractions=new Float32Array(grown.buffer);
-    }
-    const data=this.data,i=this.used+1;
-    this.used+=4;
-    data[i]=state>=0?state:data[-state];
-    this.fractions[i+1]=f;
-    data[i+2]=Math.min(0,state);
-    data[i+3]=variant;
-    return -i;
-  }
-  // Geometric antialiasing averages the linear outputs for covered and
-  // uncovered subareas. Two half-covered dots produce 1/4, 1/2, 1/4
-  // weights for 0, 1 and 2 hits. No fractional pigment-density shortcut.
-  apply(plane,state,trial,r,g,b,out) {
-    const data=this.data, mat=plane.material;
-    const n=(state<0?data[-state]:state)+(trial<0?data[-trial]:trial);
-    let count=0, weights=this.weights;
-    weights[0]=1;
-    for (let part=0;part<2;part++) {
-      for (let j=part?trial:state;j<0;j=data[2-j]) {
-        const f=this.fractions[1-j], variant=data[3-j];
-        if (variant) {
-          // Imported projects can carry different loadings of the same ink.
-          const z=plane.variants[variant];
-          r+=f*(over(r,z[0],z[3])-r);
-          g+=f*(over(g,z[1],z[4])-g);
-          b+=f*(over(b,z[2],z[5])-b);
-          continue;
-        }
-        if (++count===weights.length) {
-          this.weights=new Float64Array(count*2);
-          this.weights.set(weights);weights=this.weights;
-        }
-        weights[count]=weights[count-1]*f;
-        for (let k=count-1;k>0;k--) weights[k]+=f*(weights[k-1]-weights[k]);
-        weights[0]*=1-f;
-      }
-    }
-    let R=0,G=0,B=0;
-    for (let k=0;k<=count;k++) {
-      const z=mat.table[n+k] || deepCoat(mat,n+k), w=weights[k];
-      R+=w*over(r,z[0],z[3]);
-      G+=w*over(g,z[1],z[4]);
-      B+=w*over(b,z[2],z[5]);
-    }
-    out[0]=R;out[1]=G;out[2]=B;
-  }
-}
-class Print {
-  constructor(canvas, evaluate=false) {
-    const [w,h]=canvasSize();
-    this.w=canvas.width=w;this.h=canvas.height=h;
-    this.ctx=canvas.getContext('2d',{alpha:false});
-    this.image=this.ctx.createImageData(w,h);
-    this.evaluate=evaluate;
-    this.sx=w/page.w;this.sy=h/page.h;
-    this.edges=new EdgePool();
-    this.committed=0;
-    this.result=new Float64Array(3);
-    this.byId=new Map(layers.map(l=>[l.id,{
-      hits:new Int32Array(w*h),test:evaluate?new Int32Array(w*h):null,
-      ids:new Map(),variants:[null]
-    }]));
-    this.seen=new Uint8Array(w*h);
-    this.pixels=new Uint32Array(w*h);
-    this.n=0;
-    this.materials();
-    this.clear();
-  }
-  materials() {
-    this.background=linearColor(paper);
-    this.planes=layers.slice().reverse().map(l=>{
-      const plane=this.byId.get(l.id);
-      plane.ink=l;
-      plane.material=pigment(l.color,l.density);
-      for (const [d,v] of plane.ids) plane.variants[v]=pigment(l.color,d).table[1];
-      return plane;
-    });
-  }
-  clear() {
-    for (const p of this.planes) p.hits.fill(0);
-    this.edges.used=this.committed=this.n=0;
-    const bytes=this.image.data,[r,g,b]=rgb(paper);
-    this.error=0;
-    for (let j=0;j<bytes.length;j+=4) {
-      bytes[j]=r;bytes[j+1]=g;bytes[j+2]=b;bytes[j+3]=255;
-      if (this.evaluate) this.error+=(r-target[j])**2+(g-target[j+1])**2+(b-target[j+2])**2;
-    }
-  }
-  recolor(paperChanged) {
-    // A single ink edit only changes pixels touched by that ink. This
-    // also keeps scrubbing a sparse, high-resolution print inexpensive.
-    const old=this.planes.map(p=>p.ink);
-    this.materials();
-    const changed=this.planes.filter((p,i)=>p.ink.color!==old[i].color ||
-      p.ink.density!==old[i].density || p.ink.id!==old[i].id);
-    if (!paperChanged && changed.length===1) {
-      const hits=changed[0].hits;
-      for (let i=0;i<hits.length;i++) if (hits[i]) this.pixels[this.n++]=i;
-      this.composite();
-    } else this.composite(false,null,true);
-    this.paint();
-  }
-  stamp(dot,testing=false) {
-    const plane=this.byId.get(dot.ink), dest=testing?plane.test:plane.hits;
-    let variant=0;
-    if (dot.density!==undefined && dot.density!==plane.ink.density) {
-      variant=plane.ids.get(dot.density);
-      if (!variant) {
-        variant=plane.variants.push(pigment(plane.ink.color,dot.density).table[1])-1;
-        plane.ids.set(dot.density,variant);
-      }
-    }
-    // Only machine travel is rounded to controller precision.
-    const cx=(dot.artX??dot.x)*this.sx, cy=(dot.artY??dot.y)*this.sy, r=dot.r*(this.sx+this.sy)*0.5;
-    const outer=r+0.5, inner=Math.max(0,r-0.5)**2, edge=outer*outer;
-    const left=Math.max(0,Math.floor(cx-outer)), right=Math.min(this.w,Math.ceil(cx+outer));
-    const top=Math.max(0,Math.floor(cy-outer)), bottom=Math.min(this.h,Math.ceil(cy+outer));
-    for (let y=top;y<bottom;y++) {
-      const dy2=(y+0.5-cy)**2;
-      for (let x=left,p=y*this.w+left;x<right;x++,p++) {
-        const d2=dy2+(x+0.5-cx)**2;
-        if (d2>=edge) continue;
-        if (d2<inner && !variant && dest[p]>=0) dest[p]++;
-        else dest[p]=this.edges.add(dest[p],d2<inner?1:Math.min(2*r,outer-Math.sqrt(d2)),variant);
-        if (!this.seen[p]) {
-          this.seen[p]=1;this.pixels[this.n++]=p;
-        }
-      }
-    }
-  }
-  // All optical math stays linear until the final sRGB display/fitness conversion.
-  composite(testing=false,preview=null,all=false) {
-    let delta=0;
-    const bytes=this.image.data, bg=this.background, planes=this.planes;
-    const total=all?this.w*this.h:this.n;
-    for (let i=0;i<total;i++) {
-      const p=all?i:this.pixels[i], j=p*4;
-      this.seen[p]=0;
-      let r=bg[0],g=bg[1],b=bg[2];
-      for (let k=0;k<planes.length;k++) {
-        const plane=planes[k], state=plane.hits[p], trial=testing?plane.test[p]:0;
-        if (trial) plane.test[p]=0;
-        if (state<0 || trial<0) {
-          this.edges.apply(plane,state,trial,r,g,b,this.result);
-          r=this.result[0];g=this.result[1];b=this.result[2];
-        } else if (state+trial) {
-          const mat=plane.material, z=mat.table[state+trial] || deepCoat(mat,state+trial);
-          r=over(r,z[0],z[3]);g=over(g,z[1],z[4]);b=over(b,z[2],z[5]);
-        }
-      }
-      r=displayByte(r);g=displayByte(g);b=displayByte(b);
-      if (this.evaluate) {
-        const tr=target[j],tg=target[j+1],tb=target[j+2];
-        delta+=(r-tr)**2+(g-tg)**2+(b-tb)**2;
-        if (!all) delta-=(bytes[j]-tr)**2+(bytes[j+1]-tg)**2+(bytes[j+2]-tb)**2;
-      }
-      if (preview) {preview[j]=r;preview[j+1]=g;preview[j+2]=b;}
-      if (!testing) {bytes[j]=r;bytes[j+1]=g;bytes[j+2]=b;}
-    }
-    this.n=0;
-    if (testing) this.edges.used=this.committed;
-    else {
-      this.committed=this.edges.used;
-      this.error=all?delta:this.error+delta;
-    }
-    return delta;
-  }
-  paint() {this.ctx.putImageData(this.image,0,0);}
 }
 
 // === Reference image and print reconstruction =============================
 
 function drawTarget() {
-  const [w,h]=canvasSize(), c=$('reference'), b=box();
+  const [w,h]=canvasSize(page), c=$('reference'), b=box(page);
   c.width=w; c.height=h;
   const ctx=c.getContext('2d',{willReadFrequently:true});
   ctx.fillStyle=paper;
@@ -635,13 +326,20 @@ function drawThumb() {
   $('restore').hidden=name==='Default portrait';
 }
 
+function createSurface(canvas,evaluate=false) {
+  return new PigmentSurface(canvas,{page,layers,paper,coverage:system.coverage,target:evaluate?target:null});
+}
 function rebuild() {
   trial=null;
   imageBuffer=previewBuffer=screen=null;
   showMachine(machine);
+  $('markLabel').textContent=page.pen?'Strokes':'Dots';
+  $('drawLegend').hidden=!page.pen;
+  $('reset').title=page.pen?'Reset strokes':'Reset dots';
+  $('reset').setAttribute('aria-label',$('reset').title);
   drawTarget();
-  screen=new Print($('art'),true);
-  for (let i=0;i<cursor;i++) screen.stamp(history[i]);
+  screen=createSurface($('art'),true);
+  for (let i=0;i<drawing.cursor;i++) screen.stamp(drawing.marks[i]);
   screen.composite();
   screen.paint();
   dirty=false;
@@ -654,9 +352,7 @@ function rebuild() {
 function reset() {
   run=null;
   activeMs=timelineMs=0;
-  history=[];
-  ends=[];
-  cursor=iterations=wins=0;
+  drawing=new DrawingHistory();
   mixedHistory=hasPerDotDensities=false;
   unpaired=false;
   setMode('print');
@@ -665,94 +361,31 @@ function reset() {
 
 // === Ink probabilities and Monte Carlo generation =========================
 
-// Allocate in tenths of a percent. Largest remainders make the displayed
-// totals exact, and the picker uses those same 1,000 tickets.
-function chances(inks, fixed=-1, amount=0, basis=null) {
-  const active=inks.some(l=>l.density>0);
-  const ids=inks.map((_,i)=>i).filter(i=>!active || inks[i].density>0);
-  const result=inks.map(()=>0);
-  if (ids.length===1) {result[ids[0]]=1000;return result;}
-  const rest=ids.filter(i=>i!==fixed);
-  if (fixed>=0) result[fixed]=amount;
-  const weights=rest.map((i,k)=>basis ? basis[i] : inks[i].chance ?? (k+1)**1.25);
-  let sum=weights.reduce((a,b)=>a+b,0);
-  if (!sum) {weights.fill(1);sum=rest.length;}
-  let left=1000-amount;
-  const fractions=rest.map((i,k)=>{
-    const exact=(1000-amount)*weights[k]/sum;
-    result[i]=Math.floor(exact);
-    left-=result[i];
-    return {i,remainder:exact-result[i]};
-  });
-  fractions.sort((a,b)=>b.remainder-a.remainder);
-  for (let k=0;k<left;k++) result[fractions[k].i]++;
-  return result;
-}
-// A run owns an immutable array of layers. Build its picker just once.
-const pickers=new WeakMap();
-function inkPicker(inks) {
-  if (!pickers.has(inks)) {
-    const odds=chances(inks);
-    const active=inks.filter((l,i)=>l.density>0 && odds[i]);
-    const tickets=[];
-    inks.forEach((l,i)=>{for(let j=0;j<odds[i];j++) tickets.push(l);});
-    pickers.set(inks,{active,tickets});
-  }
-  return pickers.get(inks);
-}
-
-// One winning batch per generation. Only its dots enter the chronological log.
-// Work can yield between candidates to keep the controls responsive.
 function compete() {
-  if (!trial) trial={
-    samples:previews && performance.now()>=sampleAfter ? [] : null,
-    winner:-1,left:page.candidates,delta:0,best:null,...inkPicker(layers)
-  };
-  if (!trial.active.length) {
+  trial??=new Competition(page,layers,system.propose,previews && performance.now()>=sampleAfter);
+  if (!trial.picker.active.length) {
     setRunning(false);
-    notice('Increase at least one pigment density to generate dots.');
+    notice('Increase at least one pigment density to generate marks.');
     return;
   }
-  const dots=[], b=box();
-  for (let i=0;i<page.batch;i++) {
-    const l=trial.tickets[Math.floor(Math.random()*1000)];
-    const r=page.minR+Math.random()*(page.maxR-page.minR);
-    const dot={ink:l.id,x:b.x+r+Math.random()*(b.w-2*r),y:b.y+r+Math.random()*(b.h-2*r),r,step:wins+1,attempt:iterations+1};
-    dots.push(dot);
-    screen.stamp(dot,true);
-  }
-  const index=page.candidates-trial.left;
-  const local=index-candidatePage*poolSize;
-  if (trial.samples && local>=0 && local<poolSize) trial.samples[local]=dots;
-  const delta=screen.composite(true);
-  if (delta<trial.delta) { trial.delta=delta; trial.best=dots; trial.winner=index; }
-  if (--trial.left>0) return;
-  iterations++;
+  if (!trial.evaluate(screen,candidatePage*poolSize,poolSize)) return;
+  drawing.iterations++;
   if (trial.samples) previewEnd(trial);
   if (trial.best) {
-    const acceptedMs=mm(activeMs+performance.now()-resumedAt);
-    for (const d of trial.best) {
-      d.ms=acceptedMs;
-      screen.stamp(d);
-    }
-    screen.composite();
-    history.push(...trial.best);
-    cursor=history.length;
-    ends.push(cursor);
-    wins++;
+    trial.commit(screen,drawing,mm(activeMs+performance.now()-resumedAt));
     dirty=true;
   }
   trial=null;
 }
 function stats() {
-  $('dotCount').textContent=count(cursor);
-  $('genCount').textContent=count(attemptsAt());
-  $('accepted').textContent=count(stepAt());
+  $('dotCount').textContent=count(drawing.cursor);
+  $('genCount').textContent=count(drawing.attempts);
+  $('accepted').textContent=count(drawing.step);
   if (screen) $('match').textContent=unpaired ? '—' : (100*(1-Math.sqrt(Math.max(0,screen.error)/(screen.w*screen.h*3))/255)).toFixed(2)+'%';
-  $('reset').disabled=running || (!history.length && !iterations);
+  $('reset').disabled=running || (!drawing.marks.length && !drawing.iterations);
   document.querySelector('[data-mode="pattern"]').disabled=!loaded;
   $('export').disabled=!loaded || mode==='pattern';
-  document.querySelector('[data-mode="plot"]').disabled=document.querySelector('[data-mode="motion"]').disabled=!cursor;
+  document.querySelector('[data-mode="plot"]').disabled=document.querySelector('[data-mode="motion"]').disabled=!drawing.cursor;
 }
 function frame(now) {
   if (running) {
@@ -761,9 +394,9 @@ function frame(now) {
     if (dirty) { screen.paint(); dirty=false; }
     if (now-lastStats>150) { stats(); lastStats=now; }
     if (now-sampleTime>750) {
-      $('rate').textContent=count(Math.round((iterations-lastCount)*1000/(now-sampleTime)))+' gen/s';
+      $('rate').textContent=count(Math.round((drawing.iterations-lastCount)*1000/(now-sampleTime)))+' gen/s';
       sampleTime=now;
-      lastCount=iterations;
+      lastCount=drawing.iterations;
     }
   } else if (playing) {
     tick(clamp(now-lastTick,0,150));
@@ -772,170 +405,12 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 
-// === Plot optimization, drying passes and G-code ==========================
-
-// Build the plot route on copies. Use alternating columns as in the source,
-// but put nearby dots on later passes even across column boundaries.
-function route(dots) {
-  let largest=0;
-  for (const d of dots) largest=Math.max(largest,d.r);
-  const cell=Math.max(largest*2*machine.spacing,0.001);
-  const bands=machine.columns || clamp(Math.round(Math.sqrt(dots.length*page.w/page.h)),1,128);
-  const band=d=>Math.min(bands-1,Math.floor(d.x/page.w*bands));
-  const snake=(a,b)=>band(a)-band(b) || (band(a)%2 ? b.y-a.y : a.y-b.y);
-  if (!machine.spacing) return dots.slice().sort(snake);
-  const grid=new Map(), passes=[];
-  const stride=Math.ceil(page.w/cell)+3;
-  for (const d of dots.slice().sort(snake)) {
-    const x=Math.floor(d.x/cell),y=Math.floor(d.y/cell),key=y*stride+x;
-    const used=new Set();
-    for (let j=-1;j<=1;j++) for (let i=-1;i<=1;i++) {
-      const neighbors=grid.get(key+j*stride+i);
-      if (!neighbors) continue;
-      for (const q of neighbors) {
-        if ((d.x-q.x)**2+(d.y-q.y)**2<(machine.spacing*(d.r+q.r))**2) used.add(q.pass);
-      }
-    }
-    let pass=0;
-    while (used.has(pass)) pass++;
-    const copy={...d,pass};
-    if (!grid.has(key)) grid.set(key,[]);
-    grid.get(key).push(copy);
-    (passes[pass] ||= []).push(copy);
-  }
-  return passes.flat();
-}
-function plotPlan(dotsToPlot) {
-  const grouped=new Map(layers.map(l=>[l.id,[]]));
-  let lo=page.minR,hi=page.maxR;
-  for (const [order,d] of dotsToPlot.entries()) {
-    grouped.get(d.ink).push({...d,order});
-    lo=Math.min(lo,d.r);
-    hi=Math.max(hi,d.r);
-  }
-  // Interpolate surface offsets, then subtract the reference exactly once.
-  // Use one radius scale for the whole job, including earlier, larger dots.
-  const jobs=[];
-  let offset=0;
-  for (const l of layers.slice().reverse()) {
-    const dots=grouped.get(l.id);
-    if (!dots.length) continue;
-    const number=padded(jobs.length+1);
-    const file=number+'-'+inkName(l).toLowerCase().replace('#','ink-')+'.gcode';
-    const marks=route(dots).map(d=>{
-      const x=mm(d.x), gy=mm(machine.origin==='bottom' ? page.h-d.y : d.y);
-      const z=workZ(machine,machine.zSmall+(machine.zLarge-machine.zSmall)*(hi>lo ? (d.r-lo)/(hi-lo) : 0));
-      return {...d,artX:d.x,artY:d.y,first:offset,x,y:machine.origin==='bottom' ? page.h-gy : gy,gy,z,number};
-    });
-    jobs.push({l,number,file,marks});
-    offset+=marks.length;
-  }
-  return {jobs,lo,hi};
-}
-// All motion consumers use the same absolute machine coordinates, feeds
-// and ink transitions. A contact is the endpoint of a plunge.
-// Row centers cover the printable rectangle. The first row starts on
-// the right, near the preceding overlay's last column. The fan brackets
-// one complete raster, with any remaining drying time spent stationary.
-function* fanSweep(prev,overlay) {
-  const m=machine, b=box(), z=sweepZ(m), base=travelHeight(m);
-  if (z>base) yield {kind:'Raise for fan',z,feed:m.retract};
-  let x=prev.x,y=prev.gy,elapsed=0;
-  const rows=m.sweepRows, legs=[];
-  for (let i=0;i<rows;i++) {
-    const v=b.y+(i+0.5)*b.h/rows;
-    const gy=mm(m.origin==='bottom'?page.h-v:v);
-    for (const right of [i%2===0,i%2!==0]) {
-      const nx=mm(right?b.x+b.w:b.x);
-      const distance=Math.hypot(nx-x,gy-y);
-      if (!distance) continue;
-      elapsed+=60*distance/m.sweepFeed;
-      x=nx;y=gy;
-      legs.push({kind:'Fan sweep',x,y,z,feed:m.sweepFeed});
-    }
-  }
-  const rest=mm(Math.max(0,m.dryTime-elapsed));
-  if (rest) legs.push({kind:'Drying',wait:rest*1000});
-  for (let i=0;i<legs.length;i++) yield {...legs[i],overlay,fan:m.fan,continueFan:i>0,keepFan:i<legs.length-1};
-  if (z>base) yield {kind:'Return to travel',z:base,feed:m.plunge};
-}
-function* commands(job) {
-  const m=machine, z=travelHeight(m);
-  yield {kind:'Set height',z,feed:m.retract};
-  let overlay=0,prev;
-  for (const d of job.marks) {
-    if ((d.pass??0)!==overlay) {
-      overlay=d.pass;
-      if (sweeps(m)) yield* fanSweep(prev,overlay);
-      else if (m.dryTime) yield {kind:'Drying',wait:m.dryTime*1000,fan:m.fan,overlay};
-    }
-    prev=d;
-    yield {kind:'Travel',overlay,x:d.x,y:d.gy,z,feed:m.travelFeed};
-    yield {kind:'Plunge',z:d.z,feed:m.plunge};
-    if (m.dwell) yield {kind:'Dwell',wait:m.dwell};
-    yield {kind:'Lift',z,feed:m.retract};
-  }
-  if (m.park) {
-    yield {kind:'Raise to park',z:parkHeight(m),feed:m.retract};
-    yield {kind:'Park',x:m.parkX,y:m.parkY,feed:m.travelFeed};
-  }
-}
-function gcode(job) {
-  const m=machine;
-  const out=['; Dotpress '+job.number+' '+inkName(job.l)+' '+job.l.color,
-    '; Page '+page.w+' x '+page.h+' mm, '+(m.origin==='bottom'?'lower-left':'upper-left')+' XY origin',
-    '; Paper Z '+paperHeight(m)+' mm. Confirm work zero, Z travel and ink before running','G21','G90','G94'];
-  let pass=-1;
-  for (const c of commands(job)) {
-    if (c.kind==='Travel' && pass!==c.overlay) {
-      pass=c.overlay;
-      out.push('; Overlay '+(pass+1)+' left to right');
-    }
-    const fan=c.fan && c.fan!=='off';
-    if (fan && !c.continueFan) out.push(c.fan);
-    if (c.wait) out.push('G4 P'+(m.dwellUnit==='s' ? Number((c.wait/1000).toFixed(6)) : c.wait));
-    else out.push('G01'+(c.x===undefined?'':' X'+c.x+' Y'+c.y)+(c.z===undefined?'':' Z'+c.z)+' F'+c.feed);
-    if (fan && !c.keepFan) out.push(c.fan+'.1');
-  }
-  out.push('');
-  return out.join('\n');
-}
-
 // === 3D motion preview and orbit controls =================================
 
-// The simulation starts at work XYZ zero before the initial Z move. The
-// next file starts where the previous one ended. No acceleration model.
-function motionRoute(jobs) {
-  const moves=[{x:0,y:0,z:0,t:0,dots:0}], contacts=[0], starts=new Map();
-  let t=0,dots=0,overlay=0;
-  for (const job of jobs) {
-    starts.set(job,moves.length);
-    overlay=0;
-    for (const c of commands(job)) {
-      const a=moves[moves.length-1];
-      const x=c.x??a.x,y=c.y??a.y,z=c.z??a.z;
-      const duration=c.wait ? c.wait/1000 : 60*Math.hypot(x-a.x,y-a.y,z-a.z)/c.feed;
-      t+=duration;
-      if (c.kind==='Plunge') contacts[++dots]=t;
-      if (c.kind==='Travel') overlay=c.overlay;
-      if (duration) moves.push({x,y,z,t,dots,job,kind:c.kind,feed:c.feed,fan:c.fan,overlay});
-    }
-  }
-  return {moves,contacts,starts,duration:t};
-}
-function poseAt(path,t) {
-  const moves=path.moves;
-  let low=0, high=moves.length-1;
-  while (low+1<high) {
-    const mid=Math.floor((low+high)/2);
-    if (moves[mid].t<=t) low=mid;
-    else high=mid;
-  }
-  const a=moves[low],b=moves[high],f=clamp((t-a.t)/(b.t-a.t),0,1);
-  const done=t>=path.duration;
-  return {x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f,z:a.z+(b.z-a.z)*f,
-    kind:done?'Complete':b.kind,remaining:b.t-t,fan:b.fan,overlay:b.overlay,feed:done?0:b.feed,job:b.job,dots:done?b.dots:a.dots,index:high,t};
-}
+const plotContext=()=>({page,machine,layers,system});
+const plotPlan=marks=>planPlot(marks,plotContext());
+const gcode=job=>encodeGcode(job,plotContext());
+const motionRoute=jobs=>buildMotion(jobs,plotContext());
 let plotClock=null, motion=null, head=null;
 function homeCamera() {return {angle:0.53,elevation:0.75,zoom:1,dx:0,dy:0};}
 let camera=homeCamera();
@@ -1001,7 +476,7 @@ function motionTrail(ctx,path,at,projectPoint,pen,width,scope,key) {
     if (b.kind==='Dwell' || b.kind==='Drying') return;
     context.beginPath();
     context.moveTo(...projectPoint(a)); context.lineTo(...p);
-    context.strokeStyle=a.z===b.z?'#20bfe9':'#ff723e';
+    context.strokeStyle=b.kind==='Draw'?'#d1f777':a.z===b.z?'#20bfe9':'#ff723e';
     context.lineWidth=width;
     context.lineCap='round';
     context.stroke();
@@ -1015,6 +490,14 @@ function motionTrail(ctx,path,at,projectPoint,pen,width,scope,key) {
   stroke(ctx,moves[at.index-1],moves[at.index],pen);
 }
 
+// Show the active stroke up to the tool center without committing it.
+function liveInk(surface,pose) {
+  if (!page.pen || pose.kind!=='Draw') return surface.image;
+  const marks=pose.job.marks,mark=marks[pose.completed-marks[0].first];
+  if (!mark) return surface.image;
+  return surface.preview({...mark,u:pose.x,v:machine.origin==='bottom'?page.h-pose.y:pose.y});
+}
+
 function paintMachine(canvas,art,path,at,trace,guides=false,showPaper=$('showPaper').checked,scope=$('fullTrail').checked?$('trailScope').value:'short') {
   const ctx=canvas.getContext('2d',{alpha:false,willReadFrequently:true}), W=canvas.width,H=canvas.height;
   const unit=Math.min(W,H)/640, m=machine, {angle,elevation,dx,dy}=camera;
@@ -1024,7 +507,7 @@ function paintMachine(canvas,art,path,at,trace,guides=false,showPaper=$('showPap
   const x0=Math.min(0,m.park?m.parkX:0),x1=Math.max(page.w,m.park?m.parkX:0);
   const y0=Math.min(0,m.park?paperY(m.parkY):0),y1=Math.max(page.h,m.park?paperY(m.parkY):0);
   const top=Math.max(0,m.park?parkHeight(m):h,travelHeight(m),sweeps(m)?sweepZ(m):h)-h;
-  const depth=-Math.min(0,m.zSmall,m.zLarge);
+  const depth=page.pen?-Math.min(0,m.penZ,m.flexZ):-Math.min(0,m.zSmall,m.zLarge);
   const extentX=(x1-x0)*Math.abs(c)+(y1-y0)*Math.abs(s);
   const extentY=((x1-x0)*Math.abs(s)+(y1-y0)*Math.abs(c))*v+(top+depth)*k*exaggeration;
   // Perspective projection shared by the bed, stylus, path and XYZ guide.
@@ -1073,7 +556,7 @@ function paintMachine(canvas,art,path,at,trace,guides=false,showPaper=$('showPap
     const first=Math.max(0,Math.floor(Math.min(a[1],b[1],d[1],e[1]))),last=Math.min(H,Math.ceil(Math.max(a[1],b[1],d[1],e[1])));
     if (right>left && last>first) {
       const raster=ctx.getImageData(left,first,right-left,last-first);
-      const dest=new Uint32Array(raster.data.buffer), pixels=new Uint32Array(art.image.data.buffer);
+      const dest=new Uint32Array(raster.data.buffer), pixels=new Uint32Array(liveInk(art,at).data.buffer);
       for (let row=first;row<last;row++) {
         const delta=row+0.5-cy;
         const q=delta/(scale*v+delta*k/distance);
@@ -1088,7 +571,7 @@ function paintMachine(canvas,art,path,at,trace,guides=false,showPaper=$('showPap
       ctx.putImageData(raster,left,first);
     }
     if (guides) {
-      const {x,y,w,h:bh}=box();
+      const {x,y,w,h:bh}=box(page);
       ctx.strokeStyle=rgb(paper).reduce((n,z)=>n+z,0)>382?'#18181777':'#ffffff90';
       ctx.lineWidth=unit;ctx.setLineDash([4*unit,4*unit]);
       ctx.beginPath();ctx.moveTo(...project(x,y));ctx.lineTo(...project(x+w,y));
@@ -1178,31 +661,7 @@ new ResizeObserver(redrawMotion).observe(orbit);
 
 // Uncompressed ZIP, one controller-ready file per nonempty ink.
 const archiveName=file=>'dotpress-'+run.label+'-'+file;
-function archive(jobs,content=gcode) {
-  const encode=s=>new TextEncoder().encode(s);
-  const u16=n=>[n&255,n>>>8&255], u32=n=>[...u16(n),...u16(n>>>16)];
-  const table=Uint32Array.from({length:256},(_,n)=>{
-    for (let i=0;i<8;i++) n=n&1 ? (n>>>1)^0xedb88320 : n>>>1;
-    return n;
-  });
-  const entries=[],directory=[];
-  let offset=0,size=0;
-  for (const job of jobs) {
-    const name=encode(archiveName(job.file)), bytes=encode(content(job));
-    let crc=-1;
-    for (const b of bytes) crc=(crc>>>8)^table[(crc^b)&255];
-    const info=[...u16(20),...u16(0),...u16(0),...u16(0),...u16(33),...u32(~crc),
-      ...u32(bytes.length),...u32(bytes.length),...u16(name.length),...u16(0)];
-    const local=new Uint8Array([...u32(0x04034b50),...info,...name]);
-    const central=new Uint8Array([...u32(0x02014b50),...u16(20),...info,...new Array(10).fill(0),...u32(offset),...name]);
-    entries.push(local,bytes);
-    directory.push(central);
-    offset+=local.length+bytes.length;
-    size+=central.length;
-  }
-  const end=new Uint8Array([...u32(0x06054b50),0,0,0,0,...u16(jobs.length),...u16(jobs.length),...u32(size),...u32(offset),0,0]);
-  return new Blob([...entries,...directory,end],{type:'application/zip'});
-}
+const archive=(jobs,content=gcode)=>zipFiles(jobs,content,archiveName);
 const exportCounts=new Map();
 function downloadName(name) {
   run??=newRun();
@@ -1347,22 +806,25 @@ $('objUnits').onchange=$('objFormat').onchange=$('tubeSize').oninput=()=>{refres
 // SVG paint order is physical layer order. data-order reconstructs the
 // independent Monte Carlo acceptance order, and data-step groups each batch.
 function svgFile(dots,image) {
-  const meta={...printSettings(),...viewSettings(),run,iterations:attemptsAt()};
+  const meta={...printSettings(),...viewSettings(),run,iterations:drawing.attempts};
+  if (page.pen) {
+    meta.version=2;
+    meta.system='pen';
+  }
+  meta.machine=projectMachine(machine,system);
   // Retain the v1 fallback for earlier readers of the hidden vector geometry.
   meta.layers=layers.map(l=>({...l,opacity:l.density}));
   if ($('includeSource').checked && !unpaired) meta.reference=source.toDataURL('image/png');
   const parts=['<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="'+page.w+'mm" height="'+page.h+'mm" viewBox="0 0 '+page.w+' '+page.h+'">\n',
     '<title>Dotpress · Genetic Portrait</title>\n',
-    '<metadata id="dotpress">'+JSON.stringify(meta)+'</metadata>\n',
-    '<desc>Finite pigment layers. The visible PNG preserves appearance. Hidden ink groups contain editable dot geometry for replay.</desc>\n',
+    '<metadata id="dotpress">'+JSON.stringify(meta).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')+'</metadata>\n',
+    '<desc>Finite pigment layers. The visible PNG preserves appearance. Hidden ink groups contain editable '+unitName()+' geometry for replay.</desc>\n',
     '<image id="pigment-render" width="'+page.w+'" height="'+page.h+'" preserveAspectRatio="none" xlink:href="'+image.toDataURL('image/png')+'"/>\n',
     '<g id="dotpress-geometry" display="none">\n',
     '<rect width="100%" height="100%" fill="'+paper+'"/>\n'];
   for (const l of layers.slice().reverse()) {
     parts.push('<g id="ink-'+l.id+'" fill="'+l.color+'">\n');
-    dots.forEach((d,i)=>{
-      if (d.ink===l.id) parts.push('  <circle cx="'+d.x+'" cy="'+d.y+'" r="'+d.r+'" data-density="'+(d.density??l.density)+'" fill-opacity="'+(d.density??l.density)+'" data-order="'+i+'" data-step="'+d.step+'" data-attempt="'+d.attempt+'" data-ms="'+d.ms+'"/>\n');
-    });
+    system.writeLayer(parts,dots,l);
     parts.push('</g>\n');
   }
   parts.push('</g>\n</svg>\n');
@@ -1378,25 +840,9 @@ function readSvg(text) {
   let raw;
   try { raw=JSON.parse(doc.getElementById('dotpress').textContent); } catch { fail(); }
   const settings=parseSettings(raw,fail);
-  const ids=new Map(settings.inks.map(l=>[l.id,l.density])), b=box(settings.p);
-  const circles=root.getElementsByTagName('circle');
-  const dots=new Array(circles.length);
-  for (const node of circles) {
-    const l=node.parentElement;
-    const number=k=>node.hasAttribute(k) ? Number(node.getAttribute(k)) : NaN;
-    const id=Number(l.id.replace(/^ink-/,''));
-    const x=number('cx'),y=number('cy'),r=number('r'),a=number(node.hasAttribute('data-density')?'data-density':'fill-opacity');
-    const order=number('data-order'),step=number('data-step');
-    if (!ids.has(id) || !Number.isInteger(order) || order<0 || order>=dots.length || dots[order] ||
-        !Number.isInteger(step) || step<1 || ![x,y,r,a].every(Number.isFinite) || r<=0 || a<0 || a>1 ||
-        x-r<b.x-1e-7 || x+r>b.x+b.w+1e-7 || y-r<b.y-1e-7 || y+r>b.y+b.h+1e-7) fail();
-    const attempt=node.hasAttribute('data-attempt') ? number('data-attempt') : step;
-    if (!Number.isSafeInteger(attempt) || attempt<step || attempt>raw.iterations) fail();
-    const ms=node.hasAttribute('data-ms')?number('data-ms'):mm(step*1000/30);
-    if (!Number.isFinite(ms) || ms<0) fail();
-    dots[order]={ink:id,x,y,r,step,attempt,ms};
-    if (a!==ids.get(id)) dots[order].density=a;
-  }
+  const reader=settings.p.pen?pen:dauber;
+  if (reader===dauber && root.getElementsByTagName('line').length) fail();
+  const dots=reader.readMarks(root,settings,raw.iterations,fail);
   let steps=0,previousMs=0;
   for (const d of dots) {
     if (d.ms<previousMs || (d.step===steps && d.ms!==previousMs)) fail();
@@ -1408,11 +854,21 @@ function readSvg(text) {
   return {...settings,run:savedRun(raw.run),dots,steps,reference:raw.reference,iterations:raw.iterations};
 }
 
+function projectMachine(profile,owner) {
+  const fields={...commonMachine,...owner.machineSettings};
+  return Object.fromEntries(Object.keys(fields).map(k=>[k,profile[k]]));
+}
 function parseSettings(raw,fail) {
-  if (raw?.version!==1 || !raw.page || !Array.isArray(raw.layers) || !raw.layers.length ||
+  const isPen=raw?.version===2 && raw.system==='pen';
+  if (!isPen && (raw?.version!==1 || raw.system || raw.page?.pen)) fail();
+  if (!raw || !raw.page || !Array.isArray(raw.layers) || !raw.layers.length ||
       raw.layers.length>layerLimit || typeof raw.paper!=='string' || !hex.test(raw.paper)) fail();
   const p=Object.fromEntries(Object.keys(defaults).map(k=>[k,raw.page[k]]));
   if (raw.page.resolution===undefined) p.resolution=1024;
+  if (isPen) {
+    if (!raw.page.pen || raw.zBasis!=='paper') fail();
+    p.pen=Object.fromEntries(penFields.map(k=>[k,raw.page.pen[k]]));
+  }
   if (check(p)) fail();
   const ids=new Set();
   const inks=raw.layers.map(l=>{
@@ -1441,7 +897,15 @@ function parseSettings(raw,fail) {
     profile.lift=mm(Math.max(profile.zSmall,profile.zLarge)+(old.lift??4));
     profile.sweepHeight=old.sweepHeight??10;
   }
-  if (checkMachine(profile)) fail();
+  if (checkMachine(profile,isPen?pen:dauber)) fail();
+  // Inactive settings can come from browser preferences. Do not import
+  // unchecked machine fields supplied by an unrelated project.
+  const inactive=isPen?dauber:pen;
+  if (checkMachine(profile,inactive)) {
+    for (const [key,value] of Object.entries(inactive.machineSettings)) {
+      if (key!=='dwell') profile[key]=value;
+    }
+  }
   return {p,inks,profile,paper:raw.paper.toLowerCase(),locked:raw.locked!==false,
     previews:raw.previews!==false,guides:raw.guides!==false,travel:raw.travel!==false,
     everyStep:raw.everyStep===true,movieTrace:raw.movieTrace!==false,
@@ -1510,7 +974,7 @@ function refreshMovieOptions() {
   $('movieScopeRow').hidden=$('movieFullRow').hidden || !$('movieFull').checked;
   const [w,h]=movieSize();
   const passes=movieJobs.length;
-  $('movieSummary').textContent=quantity(movieDots.length,'dot')+' · '+(order==='generation'?
+  $('movieSummary').textContent=quantity(movieDots.length,unitName())+' · '+(order==='generation'?
     quantity(movieDots[movieDots.length-1].step,'accepted generation'):quantity(passes,'ink pass','ink passes'))+' · '+w+' × '+h+' px';
   const precise=window.VideoEncoder && window.VideoFrame;
   const problem=!valid?'Enter a whole number of seconds from 1 to 300.':
@@ -1518,15 +982,15 @@ function refreshMovieOptions() {
     order!=='generation' && machineError?'Fix the G-code settings to export this route.':'';
   $('movieRender').disabled=!!problem;
   $('movieInfo').classList.toggle('error',!!problem);
-  const step=order==='generation'?'accepted generation':'plotted dot';
+  const step=order==='generation'?'accepted generation':'plotted '+unitName();
   $('movieInfo').textContent=problem || quantity(frames,'frame')+' at '+fps+' fps. '+
-    (every?'One frame per '+step+'.'+(order==='motion'?' Turn off Every step to see travel between dots.':''):
-    order==='motion'?'Samples the motion by estimated travel, contact and dwell time.':'Frames can combine multiple steps. All selected dots are included.');
+    (every?'One frame per '+step+'.'+(order==='motion'?' Turn off Every step to see travel between marks.':''):
+    order==='motion'?'Samples the motion by estimated travel, contact and dwell time.':'Frames can combine multiple steps. All selected marks are included.');
   return !problem;
 }
 function movieSize() {
   // H.264 4:2:0 expects even dimensions. Pad by at most one paper pixel.
-  return $('movieOrder').value==='motion'?[1280,720]:canvasSize().map(side=>side+side%2);
+  return $('movieOrder').value==='motion'?[1280,720]:canvasSize(page).map(side=>side+side%2);
 }
 function showMovieStill() {
   const canvas=$('movieCanvas'), [w,h]=movieSize();
@@ -1556,7 +1020,7 @@ function openMovie(dots,jobs) {
 }
 function replayFrames(dots,options) {
   const canvas=$('movieCanvas'),ctx=canvas.getContext('2d',{alpha:false,willReadFrequently:true});
-  const surface=new Print(document.createElement('canvas'));
+  const surface=createSurface(document.createElement('canvas'));
   const {steps,frames,every,order,trace}=options;
   // A time-based 3D clip may stop between contacts, including mid-park.
   // Keep the original path and interpolate through that exact instant.
@@ -1573,7 +1037,7 @@ function replayFrames(dots,options) {
     if (order==='generation') {
       while (cursor<dots.length && dots[cursor].step<=end) surface.stamp(dots[cursor++]);
     } else {
-      const to=pose?pose.dots:end;
+      const to=pose?pose.completed:end;
       while (cursor<to) surface.stamp(dots[cursor++]);
     }
     surface.composite();
@@ -1586,7 +1050,7 @@ function replayFrames(dots,options) {
     if (still) return;
     $('movieProgress').value=(index+1)/frames;
     if (index%5===0 || index===frames-1) {
-      $('movieInfo').textContent='Rendering '+count(index+1)+' / '+count(frames)+' frames · '+count(cursor)+' dots';
+      $('movieInfo').textContent='Rendering '+count(index+1)+' / '+count(frames)+' frames · '+count(cursor)+ ' '+unitPlural();
     }
   };
 }
@@ -1827,7 +1291,7 @@ function openExport() {
   // preview can also export its partial route, with a full-job option.
   const partial=!!plotClock && head.t<plotClock.duration;
   $('exportNotice').hidden=!settingsChanged;
-  $('exportNotice').textContent=originalMaterials?'Export uses the current dots with the previewed inks and paper. Run starts a new print.':'Export uses the current dots and plotter settings. Pending changes apply on the next run.';
+  $('exportNotice').textContent=originalMaterials?'Export uses the current marks with the previewed inks and paper. Run starts a new print.':'Export uses the current marks and plotter settings. Pending changes apply on the next run.';
   $('allLabel').hidden=!partial;
   $('allPasses').checked=false;
   $('allPasses').onchange=()=>renderExport(partial);
@@ -1835,7 +1299,7 @@ function openExport() {
   $('includeSource').checked=!unpaired && embedReference;
   $('includeSource').onchange=event=>{
     if (event) {embedReference=$('includeSource').checked;saveSettings();}
-    $('svgNote').textContent='SVG shows a rendered PNG with hidden, editable vector dots. '+($('includeSource').checked
+    $('svgNote').textContent='SVG shows a rendered PNG with hidden, editable vector '+unitPlural()+'. '+($('includeSource').checked
       ? 'The reference is included for resuming.'
       : 'Load the reference separately to resume generation.');
   };
@@ -1848,26 +1312,15 @@ function openExport() {
   $('exports').showModal();
 }
 function renderExport(partial) {
-  let selected=history.slice(0,cursor);
-  let snapshot=mode==='plot' ? plan : plotPlan(selected);
-  if (partial && !$('allPasses').checked) {
-    let left=camCursor;
-    const jobs=[];
-    for (const job of plan.jobs) {
-      if (!left) break;
-      const marks=job.marks.slice(0,left);
-      jobs.push({...job,marks});
-      left-=marks.length;
-    }
-    snapshot={...plan,jobs};
-    const orders=new Set(sequence.slice(0,camCursor).map(d=>d.order));
-    selected=selected.filter((d,i)=>orders.has(i)).map(d=>({...d}));
-    reindex(selected);
-  }
+  const limit=partial && !$('allPasses').checked?camCursor:null;
+  const selectedMarks=drawing.prefix();
+  const route=mode==='plot'?plan:plotPlan(selectedMarks);
+  const {selected,snapshot}=selectPlot(selectedMarks,route,limit);
   const length=selected.length;
-  $('summary').textContent=quantity(length,'dot')+' · '+page.w+' × '+page.h+' mm · '+quantity(snapshot.jobs.length,'ink pass','ink passes');
-  $('zip').disabled=!length || !!machineError;
-  $('objExport').disabled=!!machineError || (!length && !(plotClock && head.t>0));
+  $('summary').textContent=quantity(length,unitName())+' · '+page.w+' × '+page.h+' mm · '+quantity(snapshot.jobs.length,'ink pass','ink passes');
+  const profileError=machineError || checkMachine(machine,system);
+  $('zip').disabled=!length || !!profileError;
+  $('objExport').disabled=!!profileError || (!length && !(plotClock && head.t>0));
   $('objExport').onclick=()=>openGeometry(snapshot,partial && !$('allPasses').checked);
   $('videoExport').disabled=!length;
   $('videoExport').onclick=()=>openMovie(selected,snapshot.jobs);
@@ -1877,15 +1330,16 @@ function renderExport(partial) {
     row.className='fileRow';
     const swatch=document.createElement('i'), dots=document.createElement('span');
     swatch.style.background=job.l.color;
-    dots.textContent=quantity(job.marks.length,'dot');
+    dots.textContent=quantity(job.marks.length,unitName());
     row.append(swatch,job.file,dots,icon('download'));
-    row.disabled=!!machineError;
+    row.disabled=!!profileError;
     row.onclick=()=>save(job.file,plain(gcode(job)));
     $('files').append(row);
   }
   const m=machine;
   $('machine').textContent='Check calibration before plotting. '+(m.origin==='bottom'?'Lower-left':'Upper-left')+' origin, absolute mm, paper Z '+paperHeight(m)+', travel Z '+travelHeight(m)+'. '+
-    (snapshot.lo===snapshot.hi ? 'Contact Z '+workZ(m,m.zSmall)+'.' : 'Radius '+mm(snapshot.lo)+'–'+mm(snapshot.hi)+' mm maps to Z '+workZ(m,m.zSmall)+' through '+workZ(m,m.zLarge)+'.')+
+    (page.pen ? 'Pen Z '+workZ(m,m.penZ)+(page.pen.tip==='flex'?' to '+workZ(m,m.flexZ):'')+' mm · drawing '+m.drawFeed+' mm/min.' :
+    snapshot.lo===snapshot.hi ? 'Contact Z '+workZ(m,m.zSmall)+'.' : 'Radius '+mm(snapshot.lo)+'–'+mm(snapshot.hi)+' mm maps to Z '+workZ(m,m.zSmall)+' through '+workZ(m,m.zLarge)+'.')+
     ' Travel / plunge / retract '+[m.travelFeed,m.plunge,m.retract].join(' / ')+' mm/min.'+
     (m.dwell?' Dwell '+m.dwell+' ms (G4 P in '+m.dwellUnit+').':'')+
     (m.park?' Park X'+m.parkX+' Y'+m.parkY+' Z'+parkHeight(m)+'.':' No parking move.');
@@ -1893,12 +1347,12 @@ function renderExport(partial) {
   $('machine').textContent+=' '+quantity(waits,'overlay change')+' · '+m.dryTime+' s each.'+
     (m.dryTime && waits && m.fan!=='off'?' Fan '+m.fan+' / '+m.fan+'.1 during drying. Verify the output before plotting.':'');
   if (sweeps(m) && waits) $('machine').textContent+=' Full drying sweep · '+m.sweepRows+' rows at Z '+sweepZ(m)+' mm, '+m.sweepFeed+' mm/min. Wait is a minimum.';
-  if (machineError) $('machine').textContent='Fix the plotter settings to enable G-code downloads. '+machineError;
-  $('zip').onclick=()=>save('dotpress-'+length+'-dots-gcode.zip',archive(snapshot.jobs));
+  if (profileError) $('machine').textContent='Fix the plotter settings to enable G-code downloads. '+profileError;
+  $('zip').onclick=()=>save('dotpress-'+length+'-'+unitPlural()+'-gcode.zip',archive(snapshot.jobs));
   const image=partial && !$('allPasses').checked ? $('playback') : $('art');
-  $('svg').onclick=()=>save('dotpress-'+length+'-dots.svg',svgFile(selected,image));
+  $('svg').onclick=()=>save('dotpress-'+length+'-'+unitPlural()+'.svg',svgFile(selected,image));
   $('png').onclick=()=> {
-    const filename=downloadName(length+'-dots.png');
+    const filename=downloadName(length+'-'+unitPlural()+'.png');
     image.toBlob(blob=>save(null,blob,filename));
   };
 }
@@ -1907,21 +1361,14 @@ function renderExport(partial) {
 
 // A single generation cursor controls the print, fitness, branch and exports.
 // The optimized route has its own preview cursor and never reorders history.
-const stepAt = () => cursor ? history[cursor-1].step : 0;
-const attemptsAt = () => cursor===history.length ? iterations : cursor ? history[cursor-1].attempt : 0;
-const position = () => mode==='plot' ? camCursor : stepAt();
-const extent = () => mode==='plot' ? sequence.length : wins;
+const position = () => mode==='plot' ? camCursor : drawing.step;
+const extent = () => mode==='plot' ? sequence.length : drawing.wins;
 
 // === Pigment test pattern =================================================
 
-// A single full imprint on bare paper. Use the same precomputed transfer,
-// linear substrate and final display conversion as the artwork renderer.
-function swatchColor(background,color,density) {
-  const z=coating(color,density);
-  return '#'+background.map((B,i)=>displayByte(over(B,z[i],z[i+3])).toString(16).padStart(2,'0')).join('');
-}
 function drawPattern() {
   if (mode!=='pattern') return;
+  updatePenSheet();
   const board=$('swatches'), base=linearColor(draft.paper);
   const light=base[0]*0.2126+base[1]*0.7152+base[2]*0.0722>0.18;
   board.style.backgroundColor=draft.paper;
@@ -2006,9 +1453,9 @@ function setMode(next) {
   $('reset').hidden=plotting || pattern;
   playback=sequence=plan=null;
   if (plotting) {
-    plan=plotPlan(history.slice(0,cursor));
+    plan=plotPlan(drawing.prefix());
     sequence=plan.jobs.flatMap(job=>job.marks);
-    playback=new Print($('playback'));
+    playback=createSurface($('playback'));
     $('travel').width=playback.w;
     $('travel').height=playback.h;
     camCursor=0;
@@ -2042,10 +1489,10 @@ function drawRibbon() {
   if (!total) return;
   const n=Math.min(total,canvas.width);
   for (let i=0;i<n;i++) {
-    const at=plotClock ? Math.min(total-1,poseAt(plotClock,plotClock.duration*i/n).dots) : Math.floor(i*total/n);
-    const from=mode==='plot'?at:at ? ends[at-1] : 0;
-    const to=mode==='plot'?at+1:ends[at];
-    const list=mode==='plot'?sequence:history;
+    const at=plotClock ? Math.min(total-1,poseAt(plotClock,plotClock.duration*i/n).completed) : Math.floor(i*total/n);
+    const from=mode==='plot'?at:at ? drawing.ends[at-1] : 0;
+    const to=mode==='plot'?at+1:drawing.ends[at];
+    const list=mode==='plot'?sequence:drawing.marks;
     for (let j=from;j<to;j++) {
       const h=canvas.height/(to-from);
       ctx.fillStyle=colors.get(list[j].ink);
@@ -2072,15 +1519,15 @@ function timeline() {
     $('trackTitle').textContent='Pass '+head.job.number+' · '+inkName(head.job.l);
     $('trackTitle').title=motionClock(head.t)+' / '+motionClock(plotClock.duration);
     if (!motion) $('status').textContent=head.kind+' · '+motionClock(head.t);
-    $('position').textContent=count(at)+' / '+count(total)+' dots';
+    $('position').textContent=count(at)+' / '+count(total)+ ' '+unitPlural();
   } else {
-    $('position').textContent=count(cursor)+' / '+count(history.length)+' dots';
+    $('position').textContent=count(drawing.cursor)+' / '+count(drawing.marks.length)+ ' '+unitPlural();
   }
   editStatus();
 }
 function seekTime(t) {
   const pose=poseAt(plotClock,clamp(t,0,plotClock.duration));
-  seek(pose.dots,pose);
+  seek(pose.completed,pose);
 }
 function seek(offset,pose=null) {
   flushMaterials();
@@ -2097,12 +1544,8 @@ function seek(offset,pose=null) {
     if (motion) redrawMotion();
     else travel();
   } else {
-    const to=end ? ends[end-1] : 0;
-    if (pose===null) timelineMs=to?history[to-1].ms:0;
-    if (to<cursor) { screen.clear(); cursor=0; }
-    while (cursor<to) screen.stamp(history[cursor++]);
-    screen.composite();
-    screen.paint();
+    drawing.seek(end,screen);
+    if (pose===null) timelineMs=drawing.time;
     trial=null;
   }
   if (plotClock?head.t>=plotClock.duration:end===extent()) setPlaying(false);
@@ -2117,18 +1560,15 @@ function tick(elapsed) {
   }
   // New runs store active elapsed time for every accepted generation.
   timelineMs+=advance;
-  let lo=stepAt(),hi=wins;
-  while (lo<hi) {
-    const mid=Math.ceil((lo+hi)/2);
-    if (history[ends[mid-1]-1].ms<=timelineMs) lo=mid;
-    else hi=mid-1;
-  }
-  if (lo!==stepAt()) seek(lo,true);
+  const next=drawing.advanceTo(timelineMs);
+  if (next!==drawing.step) seek(next,true);
 }
 function travel() {
   const c=$('travel'), ctx=c.getContext('2d');
   ctx.clearRect(0,0,c.width,c.height);
-  if (!$('showPath').checked || !plotClock || !head) return;
+  if (!plotClock || !head) return;
+  if (page.pen && head.kind==='Draw') ctx.putImageData(liveInk(playback,head),0,0);
+  if (!$('showPath').checked) return;
   // Follow the same trajectory as the 3D view, including fan sweeps,
   // drying waits and the final park movement.
   const project=p=>[p.x*playback.sx,(machine.origin==='bottom'?page.h-p.y:p.y)*playback.sy];
@@ -2148,14 +1588,18 @@ function tracePath(ctx,sequence,camCursor,sx,sy,scope=$('fullTrail').checked?$('
   ctx.beginPath();
   for (let i=scope==='all'?0:scope==='short'?Math.max(end.first,camCursor-36):end.first;i<camCursor;i++) {
     const d=sequence[i];
-    if (scope==='short' && i===camCursor-36 && i>d.first) ctx.moveTo(sequence[i-1].x*sx,sequence[i-1].y*sy);
+    if (scope==='short' && i===camCursor-36 && i>d.first) {
+      const prev=sequence[i-1];
+      ctx.moveTo((prev.u??prev.x)*sx,(prev.v??prev.y)*sy);
+    }
     if (i===d.first) {
       const a=sequence[i-1];
-      const x=i?(machine.park?machine.parkX:a.x):0;
-      const y=i?(machine.park?machine.parkY:a.gy):0;
+      const x=i?(machine.park?machine.parkX:(a.u??a.x)):0;
+      const y=i?(machine.park?machine.parkY:(page.pen?controllerY(a.v,page,machine):a.gy)):0;
       ctx.moveTo(x*sx,machine.origin==='bottom'?c.height-y*sy:y*sy);
     }
     ctx.lineTo(d.x*sx,d.y*sy);
+    if (page.pen) ctx.lineTo(d.u*sx,d.v*sy);
     if (machine.park && (i===sequence.length-1 || sequence[i+1].ink!==d.ink)) {
       ctx.lineTo(machine.parkX*sx,machine.origin==='bottom'?c.height-machine.parkY*sy:machine.parkY*sy);
     }
@@ -2163,7 +1607,7 @@ function tracePath(ctx,sequence,camCursor,sx,sy,scope=$('fullTrail').checked?$('
   ctx.lineWidth=$('trailWidth').valueAsNumber*(c===$('travel')?c.width/Math.max(1,c.clientWidth):Math.max(c.width,c.height)/1024);
   ctx.lineJoin='round';ctx.strokeStyle='#ff743c';ctx.stroke();
   if (camCursor<sequence.length) {
-    ctx.beginPath();ctx.arc(end.x*sx,end.y*sy,4,0,2*Math.PI);
+    ctx.beginPath();ctx.arc((end.u??end.x)*sx,(end.v??end.y)*sy,4,0,2*Math.PI);
     ctx.fillStyle='#ff743c';ctx.fill();
   }
   ctx.restore();
@@ -2228,10 +1672,10 @@ function setRunning(on) {
   const next=on && loaded && mode!=='plot', now=performance.now();
   if (running && !next) {
     activeMs+=now-resumedAt;
-    timelineMs=cursor?history[cursor-1].ms:0;
+    timelineMs=drawing.time;
   }
   if (!running && next) {
-    if (!run || !iterations && !history.length) run=newRun();
+    if (!run || !drawing.iterations && !drawing.marks.length) run=newRun();
     resumedAt=now;
   }
   running=next;
@@ -2239,23 +1683,12 @@ function setRunning(on) {
   editStatus();
   $('status').classList.toggle('active',running);
   $('rate').textContent='';
-  lastCount=iterations;
+  lastCount=drawing.iterations;
   sampleTime=performance.now();
   stats();
   timeline();
   if (!running) drawRibbon();
   poolLayout();
-}
-function reindex(dots) {
-  let previous=0,step=0;
-  const edges=[];
-  for (let i=0;i<dots.length;i++) {
-    const d=dots[i];
-    if (d.step!==previous) {previous=d.step; step++;}
-    d.step=step;
-    edges[step-1]=i+1;
-  }
-  return edges;
 }
 function layout() {
   if (motion) {redrawMotion();return;}
@@ -2346,7 +1779,7 @@ function refreshInks() {
     };
     density.oninput();
     chance.setAttribute('aria-label',name+' candidate chance');
-    chance.title='Chance of proposing this ink for each dot';
+    chance.title='Chance of proposing this ink for each mark';
     // Hold the original proportions through repeated key presses and
     // drags on one slider, including a round trip through 100%.
     chance.oninput=()=>{
@@ -2372,6 +1805,117 @@ function refreshInks() {
   showChances();
 }
 
+// The draft controls can describe a new generator while the current
+// artwork still owns its renderer, history, preview and export format.
+let penDraft=false,rememberedPen={...pen.defaults};
+const penFields=Object.keys(pen.defaults);
+const penField=k=>$('pen'+k[0].toUpperCase()+k.slice(1));
+function readPen() {
+  return Object.fromEntries(penFields.map(k=>{
+    const input=penField(k);
+    return [k,input.type==='checkbox'?input.checked:input.type==='number'?input.valueAsNumber:
+      typeof pen.defaults[k]==='number'?Number(input.value):input.value];
+  }));
+}
+function fillPen(p) {
+  for (const k of penFields) {
+    const input=penField(k);
+    if (input.type==='checkbox') input.checked=p[k];
+    else input.value=p[k];
+  }
+}
+function penControls() {
+  const tip=$('penTip').value,flex=tip==='flex';
+  $('penAngle').disabled=tip==='ball';
+  $('dotsMode').setAttribute('aria-pressed',!penDraft);
+  $('penMode').setAttribute('aria-pressed',penDraft);
+  $('penControls').hidden=$('penMachine').hidden=$('penZNote').hidden=!penDraft;
+  $('dotRoute').hidden=penDraft;
+  for (const k of ['minR','maxR','zSmall','zLarge']) $(k).closest('.numberField').hidden=penDraft;
+  $('penAngle').closest('.numberField').hidden=tip==='ball';
+  $('flexZ').closest('.numberField').hidden=$('pressureControl').hidden=!flex;
+  $('pressureValue').value=$('penPressure').value+'%';
+  fillRange($('penPressure'));
+  $('nibHint').textContent=flex?'Resting width. Each stroke samples pressure up to the peak.':
+    tip==='chisel'?'Broad edge at a fixed angle to the paper.':'One round nib width for every ink.';
+  $('angleList').hidden=$('penDirections').value!=='0';
+  const matched=$('penMatch').checked;
+  if (matched) $('penGrid').value=$('penWidth').value;
+  if (tip==='ball' && !Number.isFinite($('penAngle').valueAsNumber)) $('penAngle').value=rememberedPen.angle;
+  $('penGrid').disabled=matched;
+  $('penGrid').closest('.stepper').querySelectorAll('button').forEach(button=>button.disabled=matched);
+  $('gridHelp').textContent=matched?'Start spacing follows nib width.':'0 is free placement. Only starting points snap to the grid.';
+  $('penZNote').textContent=flex?'Set contact and full pressure Z from physical tests. Equal values give constant Z.':'Set contact Z and drawing feed for the mounted pen.';
+}
+function chooseSystem(usePen) {
+  if (penDraft===usePen || mode==='plot' || !loaded) return;
+  setRunning(false);
+  penDraft=usePen;
+  machineError=checkMachine(machine,penDraft?pen:dauber)||'';
+  displayMachine();
+  // A field left blank in a hidden set of controls must not block the other system.
+  if (penDraft) {
+    for (const k of ['minR','maxR']) $(k).value=draft.page[k];
+  }
+  if (penDraft && !page.pen && readPen().max===pen.defaults.max && check(formPage())) {
+    // Small custom pages may need shorter initial marks.
+    const area=box(draft.page);
+    const limit=Math.max(0.1,Math.floor(Math.min(area.w,area.h)*4)/10);
+    $('penMax').value=Math.min(limit,pen.defaults.max);
+    $('penMin').value=Math.min(limit,pen.defaults.min);
+  }
+  validatePage();
+  showMachine(machine);
+  refreshInks();
+  document.querySelector('#sidebar .scroll').scrollTop=0;
+}
+$('dotsMode').onclick=()=>chooseSystem(false);
+$('penMode').onclick=()=>chooseSystem(true);
+$('penTest').onclick=()=>{setMode('pattern');document.body.classList.remove('menu');};
+for (const k of penFields) penField(k).oninput=penField(k).onchange=()=>{
+  validatePage();
+  showMachine(machine);
+};
+
+// Calibration files are separate from the artwork and never enter history.
+let testKey='',sheet;
+$('testInk').onchange=drawPattern;
+function updatePenSheet() {
+  $('penSheet').hidden=!penDraft;
+  if (!penDraft) return;
+  const list=$('testInk'),id=Number(list.value);
+  list.replaceChildren(...draft.layers.map((l,i)=>new Option((i+1)+' · '+inkName(l),l.id)));
+  if (draft.layers.some(l=>l.id===id)) list.value=id;
+  const ink=draft.layers[list.selectedIndex],p=draft.page;
+  const invalid=pageError || !p.pen;
+  $('testGuide').disabled=$('testPaths').disabled=!!invalid;
+  const area=box(p),fits=area.w>=200 && area.h>=200;
+  $('testCode').disabled=!!(invalid || machineError || !fits);
+  $('testCaption').textContent=pageError || machineError || (!fits?
+    'The 200 × 200 mm test needs a larger print area for G-code. Plot SVG contains the unscaled centerlines.':
+    '200 × 200 mm, centered inside your margins. Plot SVG contains ordered centerlines. Preserve duplicates. G-code uses your current Z and feed settings. Verify clearance before plotting.'+
+    (p.pen.tip!=='flex'?'':machine.flexZ===machine.penZ?' Contact and full pressure Z are equal. The machine will draw at constant Z.':' Only G-code applies pressure changes.'));
+  $('testPreview').hidden=!!invalid;
+  if (invalid) return;
+  const key=JSON.stringify([p.pen,ink,list.selectedIndex,draft.paper]);
+  if (key!==testKey) {
+    sheet=penChart(p.pen,ink,list.selectedIndex,draft.paper);
+    $('testPreview').innerHTML=sheet.guide;
+    testKey=key;
+  }
+  const name='pen-test-'+(list.selectedIndex+1);
+  for (const [button,type] of [['testGuide','guide'],['testPaths','plot']]) {
+    $(button).onclick=()=>save(name+'-'+type+'.svg',new Blob([sheet[type]],{type:'image/svg+xml'}));
+  }
+  $('testCode').onclick=()=>{
+    const dx=area.x+(area.w-200)/2,dy=area.y+(area.h-200)/2;
+    const marks=sheet.paths.map(d=>({...d,x:d.x+dx,y:d.y+dy,u:d.u+dx,v:d.v+dy}));
+    const context={page:{...p,calibration:true},machine,layers:[ink],system:pen};
+    const [job]=planPlot(marks,context).jobs;
+    save(name+'.gcode',plain(encodeGcode(job,context)));
+  };
+}
+
 // === Draft settings and paused edits ======================================
 
 // The active print and draft share one plotter profile. A paused edit to
@@ -2384,12 +1928,13 @@ function editStatus() {
   const plotting=mode==='plot';
   const frozen=running || plotting || !loaded;
   $('tools').disabled=frozen;
+  $('penMode').disabled=$('dotsMode').disabled=plotting || !loaded;
   $('defaults').disabled=frozen;
   $('load').disabled=running || !loaded;
-  $('reset').disabled=running || (!history.length && !iterations);
+  $('reset').disabled=running || (!drawing.marks.length && !drawing.iterations);
   $('run').disabled=!loaded || (!running && !plotting && !!(pageError || machineError));
   const message=running ? 'Pause to edit settings.' : plotting ? 'Return to artwork to edit settings.' :
-    pageError || machineError || (settingsChanged ? 'Run starts a new print.' :
+    pageError || machineError || (settingsChanged ? (penDraft!==!!page.pen?'Run starts a new '+(penDraft?'pen':'dot')+' print.':'Run starts a new print.') :
     mixedHistory ? 'Mixed settings in SVG. Run starts a new print.' : 'G-code edits keep the current print.');
   $('editStatus').hidden=!message || !loaded;
   $('editNote').textContent=message;
@@ -2397,11 +1942,11 @@ function editStatus() {
   $('editStatus').classList.toggle('error',!frozen && !!(pageError || machineError));
   $('undoEdits').hidden=frozen || !(settingsChanged || pageError || machineError);
   const fresh=settingsChanged || mixedHistory;
-  const label=running?'Pause':plotting?'Back to artwork':fresh?'Run new print':cursor<history.length?'Run from here':'Run';
+  const label=running?'Pause':plotting?'Back to artwork':fresh?'Run new print':drawing.cursor<drawing.marks.length?'Run from here':'Run';
   const glyph=running?'pause':plotting?'layers':'play';
   if ($('run').textContent!==label) $('run').replaceChildren(icon(glyph),label);
   $('run').title=running?'Pause generator':plotting?'Return to the selected generation':
-    fresh?'Start at generation zero with these settings':cursor<history.length?'Continue here and discard later dots':'Resume generation';
+    fresh?'Start at generation zero with these settings':drawing.cursor<drawing.marks.length?'Continue here and discard later marks':'Resume generation';
 }
 
 function draftSettings() {
@@ -2420,7 +1965,7 @@ function flushMaterials() {
   cancelAnimationFrame(materialFrame);
   materialFrame=0;
   if (paperDirty) drawTarget();
-  screen.recolor(paperDirty);
+  screen.recolor({layers,paper,target},paperDirty);
   paperDirty=false;
   drawRibbon();
   stats();
@@ -2453,6 +1998,8 @@ function fillDraft(config) {
   draft=copySettings({page,paper,layers,locked,linked:linkState});
   linked=draft.linked;
   nextId=Math.max(...draft.layers.map(l=>l.id))+1;
+  penDraft=!!draft.page.pen;
+  fillPen(draft.page.pen||rememberedPen);
   for (const k of Object.keys(defaults)) $(k).value=draft.page[k];
   $('lockRatio').checked=draft.locked;
   lockPaper();
@@ -2471,6 +2018,7 @@ function acceptDraft() {
   forgetMaterials();
   const config=copySettings(draftSettings());
   page=config.page;
+  system=page.pen?pen:dauber;
   paper=config.paper;
   layers=config.layers;
   activeFlags={locked:config.locked,linked:config.linked};
@@ -2485,12 +2033,20 @@ function acceptDraft() {
   trial=null;
 }
 function formPage() {
-  return Object.fromEntries(Object.keys(defaults).map(k=>[k,$(k).valueAsNumber]));
+  const p=Object.fromEntries(Object.keys(defaults).map(k=>[k,$(k).valueAsNumber]));
+  if (penDraft) p.pen=readPen();
+  return p;
 }
 function validatePage(save=true) {
+  penControls();
   const p=formPage();
   pageError=check(p) || '';
-  if (!pageError) draft.page=p;
+  if (!pageError) {
+    draft.page=p;
+    if (p.pen) rememberedPen={...p.pen};
+  }
+  $('penError').hidden=!pageError;
+  $('penError').textContent=pageError;
   showArea(p);
   $('pageNote').hidden=!pageError;
   $('pageNote').textContent=pageError;
@@ -2519,6 +2075,7 @@ function applyPathSettings(config) {
 function useSettings(saved) {
   forgetMaterials();
   page=saved.p;
+  system=page.pen?pen:dauber;
   paper=saved.paper;
   layers=saved.inks;
   machine=saved.profile;
@@ -2559,7 +2116,9 @@ function viewSettings() {
     movieLength:Number($('movieLength').defaultValue),movieRate:Number($('movieRate').value)};
 }
 function preferences() {
-  return {...draftSettings(),...viewSettings(),embedReference};
+  const prefs={...draftSettings(),...viewSettings(),embedReference};
+  if (prefs.page.pen) {prefs.version=2;prefs.system='pen';}
+  return prefs;
 }
 const initialPreferences=JSON.stringify({...printSettings(),...viewSettings(),embedReference});
 function storageUnavailable() {
@@ -2606,7 +2165,7 @@ function loadPreferences() {
     notice('Saved settings could not be read. Using defaults.');
   }
   if (!openingPreferences) {
-    $('restoreNote').textContent='No settings were saved when you opened Dotpress. Restore the factory settings and keep your image and dots.';
+    $('restoreNote').textContent='No settings were saved when you opened Dotpress. Restore the factory settings and keep your image and marks.';
     $('restoreSettings').textContent='Restore default settings';
   }
 }
@@ -2627,6 +2186,7 @@ $('resetOptions').onclose=()=>{
     pendingImage++;
     source=defaultSource.image;
     referenceName=defaultSource.name;
+    rememberedPen={...pen.defaults};
     restorePreferences(initialPreferences);
     camera=homeCamera();
     zoom=1;
@@ -2691,9 +2251,9 @@ async function loadImage(file,initial=false) {
     loaded=true;
     reset();
     setRunning(true);
-  } else if (unpaired && history.length) {
+  } else if (unpaired && drawing.marks.length) {
     if (running) return;
-    if (!await ask('Pair reference with SVG?','Keep the imported dots and use this reference to resume.','Pair image')) return;
+    if (!await ask('Pair reference with SVG?','Keep the imported marks and use this reference to resume.','Pair image')) return;
     source=image;
     referenceName=name;
     unpaired=false;
@@ -2725,7 +2285,7 @@ async function loadSvg(file) {
   if (running) return;
   setRunning(false);
   setPlaying(false);
-  if ((history.length || settingsChanged) && !await ask('Open saved artwork?','This replaces the current print, page and ink settings with the saved SVG.','Open SVG')) {
+  if ((drawing.marks.length || settingsChanged) && !await ask('Open saved artwork?','This replaces the current print, page and ink settings with the saved SVG.','Open SVG')) {
     return;
   }
   pendingImage++;
@@ -2737,20 +2297,18 @@ async function loadSvg(file) {
   run=saved.run || newRun();
   activeMs=saved.dots.at(-1)?.ms||0;
   timelineMs=activeMs;
-  history=saved.dots; wins=saved.steps; iterations=saved.iterations;
-  cursor=history.length;
-  ends=reindex(history);
+  drawing=new DrawingHistory(saved.dots,saved.iterations);
   // Older files may have been made with several different configurations.
   // Preserve them for playback, but never append a new batch to a mixed run.
-  hasPerDotDensities=history.some(d=>d.density!==undefined);
-  mixedHistory=hasPerDotDensities || history.some(d=>d.r<page.minR-1e-7 || d.r>page.maxR+1e-7) ||
-    ends.some((end,i)=>end-(ends[i-1]||0)!==page.batch);
+  hasPerDotDensities=drawing.marks.some(d=>d.density!==undefined);
+  mixedHistory=hasPerDotDensities || (!page.pen && drawing.marks.some(d=>d.r<page.minR-1e-7 || d.r>page.maxR+1e-7)) ||
+    drawing.ends.some((end,i)=>end-(drawing.ends[i-1]||0)!==page.batch);
   zoom=1;
   saveSettings();
   setMode('print');
   rebuild();
   document.body.classList.remove('menu');
-  notice(embedded?'SVG restored with pigment rendering. Verify plotter settings before plotting.':'Dots restored. Load the original reference to resume.');
+  notice(embedded?'SVG restored with pigment rendering. Verify plotter settings before plotting.':'Artwork restored. Load the original reference to resume.');
 }
 
 // === Run, resume and reset ================================================
@@ -2762,7 +2320,7 @@ async function toggleRun() {
   setPlaying(false);
   if (mode==='plot') {setMode('print'); return;}
   if (pageError || machineError) {notice(pageError || machineError);return;}
-  if (!draft.layers.some(l=>l.density>0)) {notice('Increase at least one pigment density to generate dots.');return;}
+  if (!draft.layers.some(l=>l.density>0)) {notice('Increase at least one pigment density to generate marks.');return;}
   if (settingsChanged || mixedHistory) {
     acceptDraft();
     reset();
@@ -2774,15 +2332,12 @@ async function toggleRun() {
     if (!await ask('Continue from this SVG?','New dots will be scored against “'+referenceName+'”. To use another reference, cancel and load an image first.','Continue')) return;
     unpaired=false;
   }
-  if (cursor<history.length) {
-    if (!await ask('Run from generation '+count(stepAt())+'?',count(history.length-cursor)+' later dots will be discarded. Cancel to save them first.','Run from here')) return;
+  if (drawing.cursor<drawing.marks.length) {
+    if (!await ask('Run from generation '+count(drawing.step)+'?',count(drawing.marks.length-drawing.cursor)+' later marks will be discarded. Cancel to save them first.','Run from here')) return;
     // A branch keeps the prefix timing but starts a distinct run.
     run=newRun();
-    activeMs=cursor?history[cursor-1].ms:0;
-    iterations=attemptsAt();
-    wins=stepAt();
-    history.length=cursor;
-    ends.length=wins;
+    activeMs=drawing.time;
+    drawing.branch();
     trial=null;
   }
   if (mode==='source' || mode==='pattern') setMode('print');
@@ -2792,7 +2347,7 @@ async function startOver() {
   flushMaterials();
   const resume=running;
   setRunning(false);
-  if (!history.length || await ask('Reset artwork?','Clear every dot and start from the current reference, inks and page.','Reset dots')) reset();
+  if (!drawing.marks.length || await ask('Reset artwork?','Clear every mark and start from the current reference, inks and page.','Reset '+unitPlural())) reset();
   setRunning(resume);
 }
 
@@ -2802,6 +2357,7 @@ async function startOver() {
 // increment to the existing value, including fractional paper dimensions.
 function setupNumbers() {
   const increments={
+    penMin:1,penMax:1,penWidth:0.05,penAngle:5,penRotation:5,penGrid:0.1,penZ:0.05,flexZ:0.05,drawFeed:100,
     minR:0.1,maxR:0.1,top:0.5,bottom:0.5,left:0.5,right:0.5,
     resolution:128,sweepFeed:100,sweepHeight:0.5,blockHeight:0.1,tubeSize:0.1,zSmall:0.1,zLarge:0.1,lift:0.1,parkZ:0.1,dwell:10,
     travelFeed:100,plunge:100,retract:100,spacing:0.1
@@ -2943,7 +2499,7 @@ $('editMachine').onclick=()=>{
   $('videoExport').onclick=$('objExport').onclick=null;
   $('exports').onclose=null;
   $('exports').close();
-  openControls('plotSection','zSmall');
+  openControls('plotSection',penDraft?'penZ':'zSmall');
 };
 for (const k of Object.keys(machineDefaults)) $(k).onchange=changeMachine;
 for (const k of numericSettings) $(k).oninput=changeMachine;
@@ -3011,4 +2567,3 @@ stats();
 layout();
 loadImage(null,true);
 requestAnimationFrame(frame);
-})();
